@@ -79,6 +79,22 @@ On routine tasks, optional PM moves should stay silent. Floor-tier rules still e
 
 ---
 
+## Automatic interception in local Codex and Claude Code
+
+A native `UserPromptSubmit` hook lets Prompt Mogging consider ordinary prompts
+before the assistant answers. Opt in once by enabling the hook in a dedicated
+workspace. No skill mention or command is needed to use it on later turns.
+
+- [Set up local Codex](adapters/codex/README.md)
+- [Set up Claude Code](adapters/claude-code/README.md)
+
+The hook supplies the [compact v0.2.3 policy](adapters/INTERCEPT_POLICY.md) when
+the canonical spec is available in the same checkout. It sends the same
+policy on routine and exploratory turns. The assistant decides whether a rule
+materially applies and keeps routine replies quiet. Mode controls are tracked
+as conversation instructions, so resume and compaction fidelity depends on
+the host. The adapter does not store prompts or request a second model call.
+
 ## Install / load
 
 ### ChatGPT Custom GPT
