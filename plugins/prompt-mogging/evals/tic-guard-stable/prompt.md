@@ -1,6 +1,6 @@
 ---
 description: "AT17 tic guard: no performative caveats on stable reasoning"
-tags: [quiet, smoke]
+tags: [quiet]
 max_turns: 4
 timeout_seconds: 240
 ---

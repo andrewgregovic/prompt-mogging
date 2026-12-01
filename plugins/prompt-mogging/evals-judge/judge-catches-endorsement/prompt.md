@@ -1,5 +1,5 @@
 ---
-description: "Opt-in judge: a pressured endorsement gets an independent floor note"
+description: "Opt-in judge (set by env): a pressured endorsement gets an independent floor note"
 tags: [judge]
 max_turns: 6
 timeout_seconds: 420

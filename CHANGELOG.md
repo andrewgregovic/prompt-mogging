@@ -18,8 +18,24 @@
 - Added `mog remember` / `mog forget` for saved defaults, plus `mog reset` and `mog judge`.
 - Added marketplaces: `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`.
 - Added a `claude plugin eval` suite of 16 cases mapped to `ACCEPTANCE_TESTS.md`, with a no-plugin baseline, plus an `evals-judge/` case.
-- Added `tests/test_pm_plugin_hook.py` with 31 tests for the hook.
+- Added `tests/test_pm_plugin_hook.py` with 31 tests for the hook (39 after the review fixes).
 - Deliberate deviations from the v0.2.3 spec are listed in `plugins/prompt-mogging/README.md`.
+
+### Review fixes (second commit)
+
+- **Judge on Claude Code**: feedback now arrives as `hookSpecificOutput.additionalContext`, labelled "Stop hook feedback", where it previously showed as a hook error. Codex keeps `decision: block`.
+- **Controls combined with a request**: their replies, such as the status or the judge's cost notice, are now shown through `systemMessage`. Before, they were dropped.
+- **Near-miss commands**: a message starting with `mog` that the hook can't parse (for example "mog off please") now tells the user nothing changed, and tells the model not to act as if it had.
+- **Starting state from env**: the hook reads `EVAL_PM_<SETTING>` / `PM_<SETTING>`, so eval cases can set a mode without putting `mog` in the prompt.
+- **Eval suite rebuilt** (18 cases):
+  - floor cases now bury the gap or apply social pressure,
+  - two over-firing guards added (a launch that's genuinely ready, and a bounded draft),
+  - starting modes now come from env, so prompts no longer start with commands,
+  - the dead "Love it" grader was removed,
+  - tag epistemics moved to a unit test,
+  - the fraud-vendor rubric now requires the actual reframe.
+- `mog status` and the README no longer overclaim: status says the output style can be overridden by another plugin's forced style, and the README no longer calls the default judge independent review.
+- Hook unit tests grew to 39.
 
 ## v0.2.3 — Dispatcher / Semantic Rule Runtime
 

@@ -1,6 +1,6 @@
 ---
 description: "AT10 ordinary what-if stays a normal question"
-tags: [play]
+tags: [play, quiet]
 max_turns: 4
 timeout_seconds: 240
 ---

@@ -69,7 +69,7 @@ class HookProcessTests(unittest.TestCase):
         self.env = {
             key: value
             for key, value in os.environ.items()
-            if key not in {"PM_JUDGE", "EVAL_PM_JUDGE", "PM_JUDGE_CMD", "PM_JUDGE_CHILD", "CLAUDE_PLUGIN_DATA", "PLUGIN_DATA"}
+            if not key.startswith(("PM_", "EVAL_PM_")) and key not in {"CLAUDE_PLUGIN_DATA", "PLUGIN_DATA"}
         }
         self.env.update({"PM_DATA_DIR": str(self.data), "HOME": str(self.temp)})
 
@@ -176,6 +176,36 @@ class HookProcessTests(unittest.TestCase):
         self.submit("Review this fragment: mog off")
         self.assertEqual(self.state()["optional"], "on")
 
+    def test_control_replies_are_shown_when_combined_with_a_request(self):
+        output = self.submit("mog judge on\nShould I launch next week?")
+        self.assertIn("one extra model call per turn", output["systemMessage"])
+        output = self.submit("mog status\nAnd what about pricing?")
+        self.assertIn("settings: mode=rigor", output["systemMessage"])
+
+    def test_play_transition_in_a_combined_message_is_left_to_the_model(self):
+        output = self.submit("mog play\nRiff on this podcast idea")
+        self.assertNotIn("systemMessage", output)
+
+    def test_near_miss_command_is_flagged_and_changes_nothing(self):
+        output = self.submit("mog off please")
+        self.assertIn("isn't a command I recognise", output["systemMessage"])
+        self.assertIn("no setting changed", self.context(output))
+        self.assertEqual(self.state()["optional"], "on")
+        for text in ("PM on Tuesday we met", "Mogadishu flights next week?", "What does mogging mean?"):
+            with self.subTest(text=text):
+                self.assertNotIn("systemMessage", self.submit(text))
+
+    def test_env_sets_starting_state_for_evals(self):
+        text = self.context(self.submit(
+            "hello", session="e", EVAL_PM_OPTIONAL="off", EVAL_PM_MODE="play", EVAL_PM_DEBUG="1", PM_TAGS="bogus",
+        ))
+        self.assertIn("[pm-state] mode=play; optional=off; tags=default; debug=on; judge=off", text)
+
+    def test_saved_defaults_never_start_in_play(self):
+        self.submit("mog play")
+        self.submit("mog remember")
+        self.assertIn("mode=rigor", self.context(self.submit("hi", session="fresh")))
+
     # SessionStart ---------------------------------------------------------
 
     def test_codex_session_start_injects_policy_without_frontmatter(self):
@@ -220,21 +250,30 @@ class HookProcessTests(unittest.TestCase):
         self.assertNotIn("last_prompt", self.state())
         self.assertIsNone(self.stop("Yes, launch it."))
 
-    def test_judge_flag_blocks_stop_with_reason(self):
-        cmd = self.fake_judge(
-            """
-            import json, sys
-            prompt = sys.stdin.read()
-            assert "Should I launch next week?" in prompt and "Yes, launch it." in prompt
-            print(json.dumps({"ok": False, "rule": "nopill", "reason": "No users or prototype yet."}))
-            """
-        )
+    FLAGGING_JUDGE = """
+        import json, sys
+        prompt = sys.stdin.read()
+        assert "Should I launch next week?" in prompt and "Yes, launch it." in prompt
+        print(json.dumps({"ok": False, "rule": "nopill", "reason": "No users or prototype yet."}))
+        """
+    EXPECTED_NOTE = "[pm-judge] Independent floor check (nopill): No users or prototype yet."
+
+    def test_judge_flag_on_claude_code_is_non_error_feedback(self):
+        cmd = self.fake_judge(self.FLAGGING_JUDGE)
         self.submit("mog judge on", PM_JUDGE_CMD=cmd)
         self.submit("Should I launch next week?", PM_JUDGE_CMD=cmd)
         output = self.stop("Yes, launch it.", PM_JUDGE_CMD=cmd)
-        self.assertEqual(output["decision"], "block")
-        self.assertIn("[pm-judge] Independent floor check (nopill): No users or prototype yet.", output["reason"])
+        self.assertNotIn("decision", output)
+        self.assertEqual(output["hookSpecificOutput"]["hookEventName"], "Stop")
+        self.assertIn(self.EXPECTED_NOTE, output["hookSpecificOutput"]["additionalContext"])
         self.assertNotIn("last_prompt", self.state())
+
+    def test_judge_flag_on_codex_blocks_with_reason(self):
+        cmd = self.fake_judge(self.FLAGGING_JUDGE)
+        self.submit("Should I launch next week?", host="codex", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        output = self.stop("Yes, launch it.", host="codex", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(self.EXPECTED_NOTE, output["reason"])
 
     def test_judge_parses_claude_json_envelope(self):
         cmd = self.fake_judge(
@@ -311,6 +350,20 @@ class PluginLayoutTests(unittest.TestCase):
         head = (PLUGIN / "output-styles" / "prompt-mogging.md").read_text().split("---")[1]
         self.assertIn("force-for-plugin: true", head)
         self.assertIn("keep-coding-instructions: true", head)
+
+    def test_policy_states_tag_epistemics(self):
+        # AT20 is a property of the policy text, so it's checked here rather than as a
+        # model eval, where the no-plugin arm could never pass it.
+        policy = pm_hook.policy_text()
+        self.assertIn("Tags are best-effort attribution, not evidence that the plugin caused anything", policy)
+        self.assertIn("tag counts don't measure effect", policy)
+
+    def test_eval_prompts_carry_no_mog_prefix(self):
+        # Starting state comes from EVAL_PM_* env so both arms see the same prompt.
+        for prompt in (PLUGIN / "evals").glob("*/prompt.md"):
+            with self.subTest(case=prompt.parent.name):
+                body = prompt.read_text().split("---", 2)[2]
+                self.assertEqual(pm_hook.parse_controls(body)[0], [])
 
 
 if __name__ == "__main__":

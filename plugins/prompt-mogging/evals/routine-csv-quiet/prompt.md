@@ -1,6 +1,6 @@
 ---
 description: "AT6 routine negative control: conversion stays quiet"
-tags: [quiet, smoke]
+tags: [quiet]
 max_turns: 4
 timeout_seconds: 240
 ---

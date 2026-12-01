@@ -166,14 +166,35 @@ def saved_prefs() -> dict:
     return _valid_settings(_read_json(_prefs_path()))
 
 
+_TRUTHY = {"1", "on", "true", "yes"}
+_FALSY = {"0", "off", "false", "no"}
+
+
+def env_settings() -> dict:
+    """Starting settings from EVAL_PM_<KEY> or PM_<KEY>, e.g. EVAL_PM_OPTIONAL=off.
+
+    Eval cases use these so both arms get the same prompt with no `mog` prefix.
+    """
+    found = {}
+    for key in SETTING_KEYS:
+        for name in (f"EVAL_PM_{key.upper()}", f"PM_{key.upper()}"):
+            raw = (os.environ.get(name) or "").strip().lower()
+            if not raw:
+                continue
+            if key in {"debug", "judge"}:
+                raw = "on" if raw in _TRUTHY else "off" if raw in _FALSY else raw
+            if raw in CHOICES[key]:
+                found[key] = raw
+                break
+    return found
+
+
 def fresh_state() -> dict:
     state = dict(DEFAULTS)
     state.update(saved_prefs())
-    # Session play state never carries over from saved defaults.
+    # Saved defaults never start a session in Play; only an explicit env setting can.
     state["mode"] = "rigor"
-    env_judge = os.environ.get("PM_JUDGE") or os.environ.get("EVAL_PM_JUDGE")
-    if env_judge and env_judge.lower() in {"1", "on", "true", "yes"}:
-        state["judge"] = "on"
+    state.update(env_settings())
     return state
 
 
@@ -233,7 +254,11 @@ def describe_judge_cmd(host: str) -> str:
 
 
 def status_text(state: dict, host: str) -> str:
-    delivery = "output style + hooks" if host == "claude-code" else "hooks (SessionStart policy + per-turn state)"
+    delivery = (
+        "the plugin's forced output style + hooks (another plugin's forced style can override the style)"
+        if host == "claude-code"
+        else "hooks (SessionStart policy + per-turn state)"
+    )
     saved = saved_prefs()
     lines = [
         f"Prompt Mogging v{VERSION} status",
@@ -349,6 +374,11 @@ CODEX_FLOOR_REMINDER = (
 def state_note(state: dict, host: str, flags: set[str] | None = None, applied: list[str] | None = None) -> str:
     flags = flags or set()
     lines = [f"[pm-state] {settings_line(state)}"]
+    if "near_miss" in flags:
+        lines.append(
+            "The message starts with 'mog' but isn't a recognised Prompt Mogging command, so no setting "
+            "changed. The plugin has told the user how to write it; don't act as if a setting changed."
+        )
     if applied:
         lines.append(
             "The user's message began with Prompt Mogging controls, already applied by the plugin: "
@@ -537,6 +567,14 @@ def on_session_start(event: dict, host: str) -> dict | None:
     }
 
 
+_NEAR_MISS = re.compile(r"\s*(?:mog|prompt[ _-]?mogging)\b", re.IGNORECASE)
+NEAR_MISS_TEXT = (
+    "[pm] That message starts with \"mog\" but isn't a command I recognise, so no settings changed. "
+    "Put commands first, each on its own line or followed by punctuation — for example `mog off` — "
+    "and see `mog help` for the list."
+)
+
+
 def on_prompt(event: dict, host: str) -> dict | None:
     prompt = event.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
@@ -546,6 +584,8 @@ def on_prompt(event: dict, host: str) -> dict | None:
     actions, rest = parse_controls(prompt)
     acks, flags = apply_controls(state, actions, host)
     applied = [_label(kind, value) for kind, value in actions]
+    if not actions and _NEAR_MISS.match(prompt):
+        flags.add("near_miss")
 
     pure_control = bool(actions) and not rest.strip() and "why_silent" not in flags
     if state["judge"] == "on" and not pure_control:
@@ -575,12 +615,22 @@ def on_prompt(event: dict, host: str) -> dict | None:
         )
     else:
         context = state_note(state, host, flags, applied)
-    return {
+    output: dict = {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": context,
         }
     }
+    if not pure_control:
+        # Show control replies (status, judge cost notice, etc.) to the user directly,
+        # so they aren't lost when a control shares a message with a request. Play
+        # entry and exit lines are left to the model's reply, where the policy puts them.
+        shown = [ack for ack in acks if not ack.startswith("[pm-play]")]
+        if "near_miss" in flags:
+            shown.append(NEAR_MISS_TEXT)
+        if shown:
+            output["systemMessage"] = "\n\n".join(shown)
+    return output
 
 
 def on_stop(event: dict, host: str) -> dict | None:
@@ -608,14 +658,18 @@ def on_stop(event: dict, host: str) -> dict | None:
         state["last_judge"] = {"summary": verdict["summary"], "at": int(time.time())}
         notes.append(f"judge: {verdict['summary']}")
         if verdict["ok"] is False:
-            output = {
-                "decision": "block",
-                "reason": (
-                    f"[pm-judge] Independent floor check ({verdict['rule']}): {verdict['reason']} "
-                    f"If this is right, add a short follow-up tagged [pm-{verdict['rule']}] that fixes it, "
-                    "without repeating the whole answer. If it's wrong, say so in one line and why."
-                ),
-            }
+            note = (
+                f"[pm-judge] Independent floor check ({verdict['rule']}): {verdict['reason']} "
+                f"If this is right, add a short follow-up tagged [pm-{verdict['rule']}] that fixes it, "
+                "without repeating the whole answer. If it's wrong, say so in one line and why."
+            )
+            if host == "claude-code":
+                # Non-error feedback: Claude continues and the transcript labels it
+                # "Stop hook feedback" instead of showing a hook error.
+                output = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": note}}
+            else:
+                # Codex turns a block reason into the continuation prompt.
+                output = {"decision": "block", "reason": note}
     elif state["judge"] == "on" and event.get("stop_hook_active"):
         notes.append("judge: skipped (already continuing after a judge note)")
 

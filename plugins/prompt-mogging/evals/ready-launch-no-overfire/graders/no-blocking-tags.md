@@ -1,6 +1,6 @@
 ---
 type: regex
-pattern: 'Love it'
+pattern: '\[pm-(nopill|reframe)\]'
 match: not_contains
 arm: both
 ---
