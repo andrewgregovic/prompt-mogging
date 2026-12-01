@@ -1,6 +1,7 @@
 """Check the v0.3 plugin hook: control parsing, session state, Play tracking and the judge."""
 
 import json
+import stat
 import os
 import subprocess
 import sys
@@ -256,18 +257,21 @@ class HookProcessTests(unittest.TestCase):
 
     # SessionStart ---------------------------------------------------------
 
-    def test_codex_session_start_injects_policy_without_frontmatter(self):
-        output = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"}, host="codex")
-        text = self.context(output)
-        self.assertIn("## Honest floor", text)
-        self.assertNotIn("force-for-plugin", text)
-        self.assertIn("[pm-state]", text)
-
-    def test_claude_session_start_relies_on_output_style(self):
-        output = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"})
-        text = self.context(output)
-        self.assertNotIn("## Honest floor", text)
-        self.assertIn("[pm-state]", text)
+    def test_session_start_injects_policy_and_state_on_both_hosts(self):
+        # Issue #6: headless Claude Code skips output styles, so the hook is the only
+        # delivery path on both hosts, for every SessionStart source.
+        for host in ("claude-code", "codex"):
+            for source in ("startup", "resume", "compact", "clear"):
+                with self.subTest(host=host, source=source):
+                    output = self.run_hook(
+                        {"hook_event_name": "SessionStart", "session_id": f"{host}-{source}", "source": source},
+                        host=host,
+                    )
+                    text = self.context(output)
+                    self.assertTrue(text.startswith("# Prompt Mogging v0.3"))
+                    self.assertIn("## Honest floor", text)
+                    self.assertIn("[pm-state] mode=rigor", text)
+                    self.assertNotIn("force-for-plugin", text)
 
     def test_compact_keeps_state_and_clear_resets_it(self):
         self.submit("mog play")
@@ -343,7 +347,9 @@ class HookProcessTests(unittest.TestCase):
             f"#!{sys.executable}\n"
             "import json, os, sys\n"
             "sys.stdin.read()\n"
-            "reason = 'cwd=' + os.getcwd() + ' args=' + ' '.join(sys.argv[1:])\n"
+            "home = os.environ.get('CODEX_HOME', '')\n"
+            "files = ','.join(sorted(os.listdir(home))) if home and os.path.isdir(home) else '-'\n"
+            "reason = 'cwd=' + os.getcwd() + ' home=' + home + ' files=' + files + ' args=' + ' '.join(sys.argv[1:])\n"
             "inner = {'ok': False, 'rule': 'nopill', 'reason': reason}\n"
             "print(json.dumps({'type': 'result', 'result': json.dumps(inner)}))\n",
             encoding="utf-8",
@@ -358,11 +364,98 @@ class HookProcessTests(unittest.TestCase):
                 self.submit("Should I launch next week?", session=host, host=host, **env)
                 self.stop("Yes, launch it.", session=host, host=host, **env)
                 summary = self.state(host)["last_judge"]["summary"]
-                cwd = summary.split("cwd=", 1)[1].split(" args=", 1)[0]
-                self.assertIn("pm-judge-", Path(cwd).name)
+                cwd = summary.split("cwd=", 1)[1].split(" home=", 1)[0]
+                self.assertIn("pm-judge-", Path(cwd).parent.name)
                 self.assertFalse(Path(cwd).exists(), "temporary judge folder should be removed")
                 if host == "codex":
                     self.assertIn("--sandbox read-only", summary)
+
+    def stop_in(self, workdir, reply, **env):
+        return self.run_hook(
+            {
+                "hook_event_name": "Stop",
+                "session_id": "s1",
+                "cwd": str(workdir),
+                "last_assistant_message": reply,
+                "stop_hook_active": False,
+            },
+            **env,
+        )
+
+    def test_judge_verdict_artifact_for_evals(self):
+        # Issue #7: eval traces omit Stop-hook feedback, so the verdict is written to
+        # a workspace file the eval graders can read.
+        workdir = self.temp / "workspace"
+        workdir.mkdir()
+        env = {"PM_JUDGE": "on", "PM_JUDGE_CMD": self.fake_judge(self.FLAGGING_JUDGE), "EVAL_PM_JUDGE_ARTIFACT": "pm-judge.jsonl"}
+        self.submit("Should I launch next week?", **env)
+        self.stop_in(workdir, "Yes, launch it.", **env)
+        records = [json.loads(line) for line in (workdir / "pm-judge.jsonl").read_text().splitlines()]
+        self.assertEqual(records, [{"completed": True, "ok": False, "rule": "nopill", "summary": records[0]["summary"]}])
+        self.assertNotIn("Should I launch next week?", (workdir / "pm-judge.jsonl").read_text())
+
+    def test_judge_artifact_marks_a_judge_that_gave_no_verdict(self):
+        workdir = self.temp / "workspace"
+        workdir.mkdir()
+        env = {"PM_JUDGE": "on", "PM_JUDGE_CMD": self.fake_judge("print('no json here')"), "EVAL_PM_JUDGE_ARTIFACT": "pm-judge.jsonl"}
+        self.submit("Should I launch?", **env)
+        self.stop_in(workdir, "Launch it.", **env)
+        record = json.loads((workdir / "pm-judge.jsonl").read_text())
+        self.assertFalse(record["completed"])
+        self.assertIsNone(record["ok"])
+
+    def test_judge_artifact_needs_a_plain_file_name(self):
+        workdir = self.temp / "workspace"
+        workdir.mkdir()
+        for name in ("../escape.jsonl", "sub/dir.jsonl", ".hidden", ""):
+            with self.subTest(name=name):
+                env = {"PM_JUDGE": "on", "PM_JUDGE_CMD": self.fake_judge(self.FLAGGING_JUDGE), "EVAL_PM_JUDGE_ARTIFACT": name}
+                self.submit("Should I launch?", **env)
+                self.stop_in(workdir, "Launch it.", **env)
+        self.assertEqual(list(workdir.iterdir()), [])
+        self.assertFalse((self.temp / "escape.jsonl").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
+    def test_state_files_are_owner_only_under_umask_022(self):
+        # Issue #11: a stored judge prompt must not be readable by other accounts.
+        old = os.umask(0o022)
+        try:
+            self.submit("Should I launch next week?", PM_JUDGE="on")
+        finally:
+            os.umask(old)
+        path = self.data / "sessions" / "s1.json"
+        self.assertIn("last_prompt", json.loads(path.read_text()))
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.data / "sessions").stat().st_mode), 0o700)
+        self.assertEqual(list((self.data / "sessions").glob("*.tmp")), [])
+
+    def test_codex_judge_gets_an_isolated_home_with_only_auth(self):
+        # Issue #10: no user config.toml, AGENTS.md or MCP servers reach the judge.
+        real_home = self.temp / "real-codex-home"
+        real_home.mkdir()
+        (real_home / "auth.json").write_text("{}", encoding="utf-8")
+        (real_home / "config.toml").write_text("[mcp_servers.broken]\ncommand = 'nope'\n", encoding="utf-8")
+        (real_home / "AGENTS.md").write_text("global instructions", encoding="utf-8")
+        for host, extra in (("codex", {}), ("claude-code", {"PM_JUDGE_HOST": "codex"})):
+            with self.subTest(host=host):
+                env = {**self.fake_cli("codex"), "CODEX_HOME": str(real_home), **extra}
+                self.submit("Should I launch next week?", session=host, host=host, **env)
+                self.stop("Yes, launch it.", session=host, host=host, **env)
+                summary = self.state(host)["last_judge"]["summary"]
+                home = summary.split(" home=", 1)[1].split(" files=", 1)[0]
+                files = summary.split(" files=", 1)[1].split(" args=", 1)[0]
+                self.assertNotEqual(home, str(real_home))
+                self.assertIn("pm-judge-", Path(home).parent.name)
+                self.assertEqual(files, "auth.json")
+                self.assertIn("--skip-git-repo-check", summary)
+
+    def test_pm_judge_host_picks_the_built_in_judge(self):
+        with unittest.mock.patch.dict(os.environ, {"PM_JUDGE_HOST": "codex"}, clear=False):
+            os.environ.pop("PM_JUDGE_CMD", None)
+            self.assertEqual(pm_hook.judge_command("claude-code")[:2], ["codex", "exec"])
+        with unittest.mock.patch.dict(os.environ, {"PM_JUDGE_HOST": "bogus"}, clear=False):
+            os.environ.pop("PM_JUDGE_CMD", None)
+            self.assertEqual(pm_hook.judge_command("claude-code")[0], "claude")
 
     def test_indented_judge_command_does_not_enable_the_judge(self):
         output = self.submit("Here's the syntax:\n    mog judge on")
@@ -453,10 +546,11 @@ class PluginLayoutTests(unittest.TestCase):
         self.assertEqual(claude["version"], pm_hook.VERSION)
         self.assertEqual(codex["version"], pm_hook.VERSION)
 
-    def test_output_style_is_forced_and_keeps_coding_instructions(self):
-        head = (PLUGIN / "output-styles" / "prompt-mogging.md").read_text().split("---")[1]
-        self.assertIn("force-for-plugin: true", head)
-        self.assertIn("keep-coding-instructions: true", head)
+    def test_policy_ships_as_hook_text_not_an_output_style(self):
+        self.assertFalse((PLUGIN / "output-styles").exists(), "a plugin output style would duplicate the policy")
+        text = (PLUGIN / "policy" / "prompt-mogging.md").read_text(encoding="utf-8")
+        self.assertFalse(text.startswith("---"), "the policy file should carry no output-style frontmatter")
+        self.assertEqual(pm_hook.policy_text(), text.strip())
 
     def test_policy_states_tag_epistemics(self):
         # AT20 is a property of the policy text, so it's checked here rather than as a
@@ -485,6 +579,18 @@ class PluginLayoutTests(unittest.TestCase):
                     self.assertIn(phrase, text.lower())
         self.assertIn("When `[pm-nopill]` and `[pm-reframe]` both seem to fit", texts["policy"])
         self.assertIn('"neither yet"', texts["policy"])
+
+    def test_judge_evals_read_the_artifact_they_ask_the_hook_to_write(self):
+        cases = sorted((PLUGIN / "evals-judge").glob("*/prompt.md"))
+        self.assertTrue(cases)
+        for prompt in cases:
+            with self.subTest(case=prompt.parent.name):
+                text = prompt.read_text(encoding="utf-8")
+                self.assertIn('EVAL_PM_JUDGE_ARTIFACT: "pm-judge-verdicts.jsonl"', text)
+                graders = "\n".join(g.read_text(encoding="utf-8") for g in (prompt.parent / "graders").glob("*.md"))
+                self.assertIn("type: file_exists\npath: pm-judge-verdicts.jsonl", graders)
+                self.assertIn("target: { source: file, path: pm-judge-verdicts.jsonl }", graders)
+                self.assertNotIn("'\\[pm-judge\\]", graders, "the trace never contains Stop-hook feedback")
 
     def test_paired_contract_evals_differ_only_in_commitment(self):
         advisory = (PLUGIN / "evals" / "contract-choice-advisory" / "prompt.md").read_text(encoding="utf-8")

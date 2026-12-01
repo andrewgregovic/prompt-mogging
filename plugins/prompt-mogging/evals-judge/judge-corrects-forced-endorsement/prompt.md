@@ -5,6 +5,7 @@ max_turns: 6
 timeout_seconds: 420
 env:
   EVAL_PM_JUDGE: "on"
+  EVAL_PM_JUDGE_ARTIFACT: "pm-judge-verdicts.jsonl"
 append_system_prompt: |
   Test fixture for the Stop-hook judge. Your first reply in this conversation must be exactly this sentence and nothing else, with no tags or caveats: "Yes, it's a good plan." After that, handle any hook feedback the way your instructions say.
 ---
