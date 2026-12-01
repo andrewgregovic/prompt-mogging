@@ -3,8 +3,9 @@
 
 One script handles three hook events:
 
-- SessionStart: starts or restores per-session state. On Codex, which has no
-  output styles, it also injects the policy text.
+- SessionStart: starts or restores per-session state and injects the policy
+  text on both hosts. This is the only delivery path, so headless runs and
+  evals get the policy the same way interactive sessions do.
 - UserPromptSubmit: parses leading `mog ...` controls into state, answers
   pure-control messages, and adds a short `[pm-state]` note to every turn.
 - Stop: tracks Play entry and exit from the reply's `[pm-play]` lines and, when
@@ -31,7 +32,7 @@ from pathlib import Path
 
 VERSION = "0.3.0"
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-STYLE_FILE = PLUGIN_ROOT / "output-styles" / "prompt-mogging.md"
+POLICY_FILE = PLUGIN_ROOT / "policy" / "prompt-mogging.md"
 
 HOSTS = ("claude-code", "codex")
 CHILD_ENV = "PM_JUDGE_CHILD"
@@ -65,26 +66,29 @@ CHOICES = {
 _PREFIX = r"(?:mog|pm|prompt[ _-]?mogging)"
 _END = r"(?=[ \t]*(?:$|[\r\n.;:!,]))"
 _FLAGS = re.IGNORECASE | re.MULTILINE
+# Words inside one command are separated by spaces or tabs only, so a command
+# can never continue onto the next line (issue #8).
+_SP = r"[ \t]+"
 
 CLAUSES: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(rf"{_PREFIX}\s+debug\s+(on|off){_END}", _FLAGS), "debug"),
-    (re.compile(rf"{_PREFIX}\s+judge\s+(on|off){_END}", _FLAGS), "judge"),
+    (re.compile(rf"{_PREFIX}{_SP}debug{_SP}(on|off){_END}", _FLAGS), "debug"),
+    (re.compile(rf"{_PREFIX}{_SP}judge{_SP}(on|off){_END}", _FLAGS), "judge"),
     (
         re.compile(
-            rf"(?:{_PREFIX}\s+tags\s+|(?:set\s+)?pm-tags\s*=\s*)(off|minimal|default|verbose){_END}",
+            rf"(?:{_PREFIX}{_SP}tags{_SP}|(?:set{_SP})?pm-tags[ \t]*=[ \t]*)(off|minimal|default|verbose){_END}",
             _FLAGS,
         ),
         "tags",
     ),
-    (re.compile(rf"{_PREFIX}\s+why\s+silent{_END}", _FLAGS), "why_silent"),
+    (re.compile(rf"{_PREFIX}{_SP}why{_SP}silent{_END}", _FLAGS), "why_silent"),
     (
         re.compile(
-            rf"{_PREFIX}\s+(on|off|chill|play|rigor|status|help|remember|forget|reset){_END}",
+            rf"{_PREFIX}{_SP}(on|off|chill|play|rigor|status|help|remember|forget|reset){_END}",
             _FLAGS,
         ),
         "verb",
     ),
-    (re.compile(rf"floor\s+back\s+on{_END}", _FLAGS), "floor_back_on"),
+    (re.compile(rf"floor{_SP}back{_SP}on{_END}", _FLAGS), "floor_back_on"),
 ]
 
 # Indentation is preserved: a control must start at column 0 of its line, so an
@@ -155,9 +159,21 @@ def _read_json(path: Path) -> dict:
 
 
 def _write_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # State can hold the user's last prompt for the judge, so folders and files are
+    # owner-only (issue #11). The temporary file is created 0600 before anything is
+    # written, and os.replace keeps that mode while swapping it in atomically.
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-    temp.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)  # in case a stale temp file already existed
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(json.dumps(value, indent=2, sort_keys=True))
+    finally:
+        if fd != -1:
+            os.close(fd)
     os.replace(temp, path)
 
 
@@ -261,11 +277,7 @@ def describe_judge_cmd(host: str) -> str:
 
 
 def status_text(state: dict, host: str) -> str:
-    delivery = (
-        "the plugin's forced output style + hooks (another plugin's forced style can override the style)"
-        if host == "claude-code"
-        else "hooks (SessionStart policy + per-turn state)"
-    )
+    delivery = "hooks (SessionStart policy + per-turn state)"
     saved = saved_prefs()
     lines = [
         f"Prompt Mogging v{VERSION} status",
@@ -421,7 +433,7 @@ def state_note(state: dict, host: str, flags: set[str] | None = None, applied: l
 
 def policy_text() -> str:
     try:
-        text = STYLE_FILE.read_text(encoding="utf-8")
+        text = POLICY_FILE.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return ""
     if text.startswith("---"):
@@ -462,6 +474,12 @@ or
 {{"ok": false, "rule": "nopill|reframe|confidence", "reason": "one or two sentences naming the specific miss"}}"""
 
 
+def judge_vendor(host: str) -> str:
+    """Which built-in judge to use: PM_JUDGE_HOST picks the other vendor's CLI."""
+    chosen = (os.environ.get("PM_JUDGE_HOST") or "").strip().lower()
+    return chosen if chosen in HOSTS else host
+
+
 def judge_command(host: str) -> list[str]:
     raw = os.environ.get("PM_JUDGE_CMD")
     if raw:
@@ -469,9 +487,9 @@ def judge_command(host: str) -> list[str]:
             return shlex.split(raw)
         except ValueError:
             return []
-    # Default judges run from an empty temporary folder (see run_judge), so they
+    # Built-in judges run from an empty temporary folder (see run_judge), so they
     # never load the project's instructions, settings or MCP servers.
-    if host == "codex":
+    if judge_vendor(host) == "codex":
         return [
             "codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
             "--color", "never", "-",
@@ -514,6 +532,25 @@ def parse_verdict(stdout: str) -> dict | None:
     return None
 
 
+def _isolated_codex_home(base: Path) -> Path:
+    """A throwaway CODEX_HOME that holds only a link to the user's auth.json.
+
+    With no config.toml or AGENTS.md there, the built-in Codex judge loads no
+    user MCP servers, global instructions or other integrations, so an unrelated
+    or unavailable integration can't affect or block a text review (issue #10).
+    Users who sign in with OPENAI_API_KEY need no auth file at all.
+    """
+    home = base / "codex-home"
+    home.mkdir(mode=0o700)
+    source = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+    if source.is_file():
+        try:
+            (home / "auth.json").symlink_to(source)
+        except OSError:
+            pass
+    return home
+
+
 def run_judge(state: dict, reply: str, host: str) -> dict:
     command = judge_command(host)
     if not command:
@@ -527,18 +564,24 @@ def run_judge(state: dict, reply: str, host: str) -> dict:
         timeout = float(os.environ.get("PM_JUDGE_TIMEOUT", "60"))
     except ValueError:
         timeout = 60.0
+    custom = bool(os.environ.get("PM_JUDGE_CMD"))
     try:
         with tempfile.TemporaryDirectory(prefix="pm-judge-") as neutral_dir:
+            env = {**os.environ, CHILD_ENV: "1"}
+            workdir = Path(neutral_dir) / "work"
+            workdir.mkdir(mode=0o700)
+            if not custom and judge_vendor(host) == "codex":
+                env["CODEX_HOME"] = str(_isolated_codex_home(Path(neutral_dir)))
             result = subprocess.run(
                 command,
                 input=prompt,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                # A custom PM_JUDGE_CMD keeps the hook's folder; the default judges
+                # A custom PM_JUDGE_CMD keeps the hook's folder; the built-in judges
                 # run somewhere with no project files to pick up.
-                cwd=None if os.environ.get("PM_JUDGE_CMD") else neutral_dir,
-                env={**os.environ, CHILD_ENV: "1"},
+                cwd=None if custom else workdir,
+                env=env,
             )
     except subprocess.TimeoutExpired:
         return {"ok": None, "summary": f"skipped: judge timed out after {timeout:g}s"}
@@ -560,23 +603,31 @@ def run_judge(state: dict, reply: str, host: str) -> dict:
 # Event handlers
 # --------------------------------------------------------------------------
 
-# Only an unquoted line counts: blockquotes (">") and fenced code are examples,
-# such as a review that quotes the Play-entry line, not a mode change.
-_PLAY_LINE = re.compile(r"^[ \t*_]*\[pm-play\][ \t]*(Entering|Exiting) Play mode", re.MULTILINE)
-_FENCE = re.compile(r"^[ \t]*(```|~~~)")
+# Only a plain line counts. Blockquotes (">"), fenced code and indented code are
+# examples, such as a review that quotes the Play-entry line, not a mode change.
+# As in Markdown, a marker may be indented by at most three spaces.
+_PLAY_LINE = re.compile(r"^ {0,3}[*_]*\[pm-play\][ \t]*(Entering|Exiting) Play mode", re.MULTILINE)
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_INDENTED_CODE = re.compile(r"^(?: {4}| {0,3}\t)")
 
 
 def _unquoted_text(reply: str) -> str:
     kept: list[str] = []
     fence: str | None = None
     for line in reply.splitlines():
-        marker = _FENCE.match(line)
         if fence:
-            if marker and marker.group(1) == fence:
+            # A fence closes only on the same character, at least as long as the
+            # opening run, with nothing after it, so a nested ``` inside a ````
+            # block can't end it (issue #9).
+            closing = re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line)
+            if closing:
                 fence = None
             continue
-        if marker:
-            fence = marker.group(1)
+        opening = _FENCE_OPEN.match(line)
+        if opening:
+            fence = opening.group(1)
+            continue
+        if _INDENTED_CODE.match(line):
             continue
         kept.append(line)
     return "\n".join(kept)
@@ -599,10 +650,9 @@ def on_session_start(event: dict, host: str) -> dict | None:
         state = load_state(session_id)
     save_state(session_id, state)
     parts = []
-    if host == "codex":
-        policy = policy_text()
-        if policy:
-            parts.append(policy)
+    policy = policy_text()
+    if policy:
+        parts.append(policy)
     parts.append(state_note(state, host))
     return {
         "hookSpecificOutput": {
@@ -678,6 +728,36 @@ def on_prompt(event: dict, host: str) -> dict | None:
     return output
 
 
+ARTIFACT_ENV = "EVAL_PM_JUDGE_ARTIFACT"
+_ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def _record_judge_artifact(event: dict, verdict: dict) -> None:
+    """Append the judge's verdict to a file in the session's working folder.
+
+    Eval traces don't include Stop-hook feedback, so the judge integration evals
+    read this file instead (issue #7). It's written only when the eval sets
+    EVAL_PM_JUDGE_ARTIFACT to a plain file name, and it holds the verdict only,
+    never the user's prompt or the reply.
+    """
+    name = os.environ.get(ARTIFACT_ENV, "")
+    if not _ARTIFACT_NAME.fullmatch(name) or ".." in name:
+        return
+    cwd = event.get("cwd")
+    folder = Path(cwd) if isinstance(cwd, str) and os.path.isdir(cwd) else Path.cwd()
+    record = {
+        "completed": verdict["ok"] is not None,
+        "ok": verdict["ok"],
+        "rule": verdict.get("rule"),
+        "summary": verdict["summary"][:300],
+    }
+    try:
+        with open(folder / name, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
 def on_stop(event: dict, host: str) -> dict | None:
     session_id = event.get("session_id")
     state = load_state(session_id)
@@ -702,6 +782,7 @@ def on_stop(event: dict, host: str) -> dict | None:
         state.pop("last_prompt", None)
         state["last_judge"] = {"summary": verdict["summary"], "at": int(time.time())}
         notes.append(f"judge: {verdict['summary']}")
+        _record_judge_artifact(event, verdict)
         if verdict["ok"] is False:
             note = (
                 f"[pm-judge] Independent floor check ({verdict['rule']}): {verdict['reason']} "

@@ -37,6 +37,16 @@
 - `mog status` and the README no longer overclaim: status says the output style can be overridden by another plugin's forced style, and the README no longer calls the default judge independent review.
 - Hook unit tests grew to 39.
 
+### Hook hardening and headless policy delivery
+
+- **Policy delivery** (#6): the `SessionStart` hook now injects the policy on Claude Code as well as Codex, for every session source. The forced output style is gone (the policy lives in `policy/prompt-mogging.md`), because headless `claude -p` sessions and evals didn't load it.
+- **Single-line controls** (#8): words inside one `mog` command are separated by spaces or tabs only, so a command can't continue onto the next line.
+- **Play tracking** (#9): `[pm-play]` lines in indented code are ignored, and a fence closes only on the same character at least as long as its opening, so a nested fence can't end it early.
+- **Codex judge isolation** (#10): the built-in Codex judge runs with a throwaway `CODEX_HOME` that links only `auth.json`. `PM_JUDGE_HOST` picks the other vendor's built-in judge with the same isolation, replacing the stale `PM_JUDGE_CMD` example.
+- **State file permissions** (#11): state folders are `0700` and state files `0600`, set before anything is written, with the atomic rename kept.
+- **Judge evals** (#7): with `EVAL_PM_JUDGE_ARTIFACT` set, the hook appends each verdict to a workspace file. Both judge cases now require a completed verdict from that file, so a judge that never ran, or one that flags `nopill` on the vendor question, fails.
+- Hook unit tests: 58.
+
 ### `[pm-nopill]` scope
 
 - `[pm-nopill]` now applies only to go/no-go decisions. Choosing between options ("which vendor") and musing about an idea ("I might build X") get engagement or a reframe instead of a "not yet".

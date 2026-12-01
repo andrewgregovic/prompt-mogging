@@ -2,11 +2,11 @@
   "name": "prompt-mogging",
   "displayName": "Prompt Mogging",
   "version": "0.3.0",
-  "description": "Prototype: thinking-partner rules (premise checks, material reframes, calibrated confidence, opt-in Play) delivered as a forced output style plus stateful hooks, with an optional independent judge and a floor-finder subagent.",
+  "description": "Prototype: thinking-partner rules (premise checks, material reframes, calibrated confidence, opt-in Play) injected at session start by stateful hooks, with an optional independent judge and a floor-finder subagent.",
   "author": {
     "name": "Andrew Gregovic"
   },
   "repository": "https://github.com/andrewgregovic/prompt-mogging",
   "license": "Apache-2.0",
-  "keywords": ["thinking-partner", "decision-review", "calibration", "output-style", "hooks"]
+  "keywords": ["thinking-partner", "decision-review", "calibration", "hooks"]
 }
