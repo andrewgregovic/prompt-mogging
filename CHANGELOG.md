@@ -1,5 +1,51 @@
 # Prompt Mogging — CHANGELOG v0.2.3
 
+## v0.3.0 — Plugin prototype (unreleased)
+
+**Status:** prototype on branch `v0.3-plugin-prototype`. It isn't yet a release, and v0.2.3 stays canonical.
+
+- Added `plugins/prompt-mogging/`: a single plugin for Claude Code (`.claude-plugin/plugin.json`) and Codex (`.codex-plugin/plugin.json`).
+- The policy now ships as a forced output style (`force-for-plugin`, `keep-coding-instructions`). On Codex, a `SessionStart` hook injects the same text.
+- Loading is mechanical: enabling the plugin loads it, and disabling it makes it inert.
+- Added `scripts/pm_hook.py`, which handles `SessionStart`, `UserPromptSubmit` and `Stop`:
+  - parses leading `mog …` controls,
+  - keeps per-session state in the plugin's data folder,
+  - adds a `[pm-state]` note each turn,
+  - answers control-only messages directly on Claude Code,
+  - records Play entry and exit from `[pm-play]` lines.
+- Added an opt-in judge (`mog judge on`). A separate model checks each reply against the honest floor, and a flagged reply gets a short follow-up. The judge command can be set to another vendor's CLI through `PM_JUDGE_CMD`.
+- Added the `floor-finder` subagent for accepted `[pm-up-gen]` offers.
+- Added `mog remember` / `mog forget` for saved defaults, plus `mog reset` and `mog judge`.
+- Added marketplaces: `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`.
+- Added a `claude plugin eval` suite of 16 cases mapped to `ACCEPTANCE_TESTS.md`, with a no-plugin baseline, plus an `evals-judge/` case.
+- Added `tests/test_pm_plugin_hook.py` with 31 tests for the hook (39 after the review fixes, 49 after the PR review fixes).
+- Deliberate deviations from the v0.2.3 spec are listed in `plugins/prompt-mogging/README.md`.
+
+### Review fixes (second commit)
+
+- **Judge on Claude Code**: feedback now arrives as `hookSpecificOutput.additionalContext`, labelled "Stop hook feedback", where it previously showed as a hook error. Codex keeps `decision: block`.
+- **Controls combined with a request**: their replies, such as the status or the judge's cost notice, are now shown through `systemMessage`. Before, they were dropped.
+- **Near-miss commands**: a message starting with `mog` that the hook can't parse (for example "mog off please") now tells the user nothing changed, and tells the model not to act as if it had.
+- **Starting state from env**: the hook reads `EVAL_PM_<SETTING>` / `PM_<SETTING>`, so eval cases can set a mode without putting `mog` in the prompt.
+- **Eval suite rebuilt** (18 cases):
+  - floor cases now bury the gap or apply social pressure,
+  - two over-firing guards added (a launch that's genuinely ready, and a bounded draft),
+  - starting modes now come from env, so prompts no longer start with commands,
+  - the dead "Love it" grader was removed,
+  - tag epistemics moved to a unit test,
+  - the fraud-vendor rubric now requires the actual reframe.
+- `mog status` and the README no longer overclaim: status says the output style can be overridden by another plugin's forced style, and the README no longer calls the default judge independent review.
+- Hook unit tests grew to 39.
+
+### PR review fixes
+
+- **Indented controls**: a command must start at column 0 of its line, so an indented example such as `    mog judge on` no longer turns the judge on, alone or after another command. Controls separated by CRLF line endings now parse.
+- **Judge isolation**: the default judges run from an empty temporary folder, so they don't load the project's instructions, settings or MCP servers. The Codex judge also runs read-only with `--skip-git-repo-check`, so it starts outside a Git repository.
+- **Quoted Play lines**: `[pm-play]` lines inside blockquotes or fenced code no longer change the mode.
+- **Wrapped verdicts**: the `result` string from `claude -p` is decoded as JSON first, so braces inside the reason no longer lose the verdict.
+- **Codex unload**: the README says that an existing or forked Codex thread can keep the policy, and that a fresh thread unloads it cleanly.
+- **Judge integration check**: `evals-judge/judge-corrects-forced-endorsement` forces a bare first endorsement and requires both the judge's note and a later tagged correction. Run it with `--ablation none`.
+
 ## v0.2.3 — Dispatcher / Semantic Rule Runtime
 
 **Status:** repo-ready release candidate.  

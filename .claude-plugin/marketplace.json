@@ -1,0 +1,15 @@
+{
+  "name": "prompt-mogging",
+  "owner": {
+    "name": "Andrew Gregovic"
+  },
+  "description": "Prompt Mogging plugin marketplace",
+  "plugins": [
+    {
+      "name": "prompt-mogging",
+      "source": "./plugins/prompt-mogging",
+      "description": "Prototype v0.3: thinking-partner rules as a forced output style plus stateful hooks, with an optional judge and floor-finder subagent.",
+      "category": "productivity"
+    }
+  ]
+}

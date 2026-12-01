@@ -1,0 +1,38 @@
+{
+  "description": "Prompt Mogging v0.3 (Claude Code): session state, mog controls, Play tracking, opt-in judge",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
