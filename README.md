@@ -1,199 +1,136 @@
-# PROMPT_MOGGING
+# Prompt Mogging v0.3 — plugin prototype
 
-A loadable chat skill that turns an AI assistant into a sharper thinking partner for open-ended work — and is honest enough to tell you when not to use it.
+> Status: **prototype, unreleased.** Validated with `claude plugin validate` and 39 unit tests for the hook. Not yet run against a live model — see [What has and hasn't been tested](#what-has-and-hasnt-been-tested).
 
-> Status: **v0.2.3 — dispatcher / semantic-rule-runtime release.**
->
-> New in v0.2.3: `NATIVE_CORE.md` is retired. Use `DISPATCHER_STUB.md` in platform instructions and load the full `SKILL.md` as the governing skill file.
+v0.3 moves Prompt Mogging into the places current hosts give it, and turns the parts of the v0.2.3 spec that were only instructions into code:
 
-PROMPT_MOGGING is not a tone preset. It is a chat-native semantic rule runtime: a thin dispatcher silently consults the full skill, and the skill decides whether to stay dormant, fire a floor rule, offer a move, enter Play, tag a visible activation, or show a compact diagnostic.
+| v0.2.3 mechanism | v0.3 mechanism | Why |
+|---|---|---|
+| `DISPATCHER_STUB.md` in custom instructions, plus the full `SKILL.md` | A **forced output style** (`output-styles/prompt-mogging.md`) in Claude Code's system prompt. On Codex, a `SessionStart` hook injects the same text. | The system prompt is the most persistent place for instructions. The policy is about 1,300 tokens, not the full 13k-token spec. |
+| "Loaded" judged semantically (full file, header intact, intended to govern) | **Plugin enabled = loaded.** Disabled = inert. | A pasted fragment can't load or unload anything, because loading is no longer a judgment call. |
+| `mog …` controls tracked by the model from the conversation | A **hook parses controls** at the start of a message and keeps state per session in the plugin's data folder. Every turn gets a short `[pm-state]` note. | Mode survives compaction and long threads, and `mog status` reports actual state. |
+| Play entry and exit inferred by the model | Explicit `mog play` / `floor back on` are parsed by the hook. A natural-language entry ("riff on this") is recorded when the reply opens with the `[pm-play] Entering Play mode` line. | Mode tracking no longer depends on the model remembering. |
+| Escalate-UP Verifier proposes a check | **Opt-in judge**: a `Stop` hook sends the user's message and the reply to a separate model, which checks them against the honest floor. If it flags a miss, the assistant adds a short follow-up. | The check runs in a separate model call with its own prompt. With the default judge that's still an Anthropic model, so it's closer to "fake beef". A different vendor's judge (see below) gets nearer to independent review. Off by default. |
+| Escalate-UP Generator proposes "another bot as floor-finder" | A **`floor-finder` subagent** (Claude Code) with its own context, offered through `[pm-up-gen]` and started only when the user says yes. | Independent context, not the main thread arguing with itself. |
+| `ACCEPTANCE_TESTS.md` run by hand | Deterministic behaviour → **unit tests** (`tests/test_pm_plugin_hook.py`). Model behaviour → **`claude plugin eval`** cases with a built-in no-plugin baseline (`evals/`). | Separates "does the plugin do anything" from "does the code work". |
 
----
+`SKILL.md` v0.2.3 remains the design spec. Deliberate deviations are listed under [Spec deviations](#spec-deviations).
 
-## What this is
+## Install
 
-PROMPT_MOGGING is a set of instructions you load into an AI chat assistant such as Claude, a Custom GPT, or an equivalent host.
+Before you enable the plugin, remove the v0.2.3 `UserPromptSubmit` adapter hook (if you installed it). Otherwise the policy is injected twice.
 
-It does not add tools. It changes conversational behavior for thinking-shaped work:
+**Claude Code** (try it for one session from a checkout):
 
-- frame checks,
-- no-pill / not-yet calls,
-- confidence calibration,
-- stronger review suggestions,
-- clarifying questions,
-- handoffs and lessons,
-- Play mode for exploratory riffing,
-- compact debug / status diagnostics.
-
-It remains a chat skill, not an agent. It does not run code, browse, switch models, validate claims, or do background work by itself.
-
----
-
-## What changed from v0.1.x
-
-v0.1.x used:
-
-```text
-NATIVE_CORE.md in platform instructions + SKILL.md as knowledge/reference
+```sh
+claude --plugin-dir plugins/prompt-mogging
 ```
 
-v0.2.3 uses:
+Or install it from the repository's marketplace:
 
 ```text
-DISPATCHER_STUB.md in platform instructions + full SKILL.md loaded and intended to govern
+/plugin marketplace add andrewgregovic/prompt-mogging
+/plugin install prompt-mogging@prompt-mogging
 ```
 
-`NATIVE_CORE.md` is now a tombstone. Its floor semantics are merged into `SKILL.md`.
+The output style sets `force-for-plugin: true`, so it replaces whatever output style you had selected while the plugin is enabled. It keeps Claude Code's coding instructions (`keep-coding-instructions: true`).
 
-This is a deliberate trade-off:
+**Codex**: run `codex plugin marketplace add andrewgregovic/prompt-mogging`, then install **Prompt Mogging** from the Plugins Directory in the ChatGPT desktop app. Codex asks you to review and trust plugin hooks before they run. Use `/hooks` in the CLI. Codex reads `.codex-plugin/plugin.json`, which points to `hooks/codex-hooks.json`.
 
-- stub + full `SKILL.md` loaded = full PROMPT_MOGGING behavior,
-- stub only = inert, no PROMPT_MOGGING floor or techniques,
-- fragments / quotes / review pastes = not loaded.
-
----
-
-## What it is for
-
-Use PROMPT_MOGGING for:
-
-- product / strategy thinking,
-- research framing,
-- ambiguous decisions,
-- architecture / design review,
-- learning and model-building,
-- diagnosis,
-- long-context handoffs,
-- high-stakes claims that need calibration.
-
-Skip it for:
-
-- formatting,
-- extraction,
-- simple rewriting,
-- closed-form lookup,
-- mechanical conversion,
-- routine execution.
-
-On routine tasks, optional PM moves should stay silent. Floor-tier rules still evaluate if materially triggered while the full skill is loaded.
-
----
-
-## v0.3 plugin prototype
-
-An unreleased v0.3 prototype packages Prompt Mogging as a Claude Code and Codex plugin. It has these parts:
-
-- a forced output style that carries the policy in the system prompt,
-- hooks that parse `mog …` controls and keep per-session state,
-- an opt-in judge that checks each reply with a separate model,
-- a `floor-finder` subagent,
-- an eval suite that measures each case with and without the plugin.
-
-The v0.2.3 files below are unchanged. See [plugins/prompt-mogging/README.md](plugins/prompt-mogging/README.md) for install steps and for what has and hasn't been tested.
-
----
-
-## Automatic interception in local Codex and Claude Code
-
-A native `UserPromptSubmit` hook lets Prompt Mogging consider ordinary prompts
-before the assistant answers. Opt in once by enabling the hook in a dedicated
-workspace. No skill mention or command is needed to use it on later turns.
-
-- [Set up local Codex](adapters/codex/README.md)
-- [Set up Claude Code](adapters/claude-code/README.md)
-
-The hook supplies the [compact v0.2.3 policy](adapters/INTERCEPT_POLICY.md) when
-the canonical spec is available in the same checkout. It sends the same
-policy on routine and exploratory turns. The assistant decides whether a rule
-materially applies and keeps routine replies quiet. Mode controls are tracked
-as conversation instructions, so resume and compaction fidelity depends on
-the host. The adapter does not store prompts or request a second model call.
-
-## Install / load
-
-### ChatGPT Custom GPT
-
-1. Paste `DISPATCHER_STUB.md` into the GPT Instructions field.
-2. Upload the full `SKILL.md` as Knowledge.
-3. In usage, ensure the full skill is intended to govern the conversation.
-4. Run `mog status` or `mog help`.
-
-### Claude Project
-
-1. Paste `DISPATCHER_STUB.md` into Project custom instructions.
-2. Add the full `SKILL.md` to Project knowledge.
-3. Use the project for thinking-shaped work.
-4. Run `mog status` or `mog help`.
-
-### Paste-load for testing
-
-Paste the full `SKILL.md` and explicitly say it should govern the conversation, for example:
-
-```text
-Load this full PROMPT_MOGGING SKILL.md and run it for this chat.
-```
-
-A fragment, quotation, diff, or full-file review paste does **not** load the skill. If you are asking a model to edit/review `SKILL.md`, it should treat the skill as the object under review unless you explicitly say to run it.
-
----
+Both hosts need `python3` on `PATH`.
 
 ## Controls
 
-```text
-mog help          # compact command list
-mog status        # load/mode/dial/debug/tag status
-mog on            # resume PM runtime if full skill is loaded
-mog off           # suppress optional/non-floor PM behavior
-mog chill         # softer mode; fewer nudges, less adversarial push
-mog play          # enter Play mode explicitly
-floor back on     # exit Play and return to rigor
-mog debug on/off  # show/hide compact [pm-debug] traces
-pm why silent     # explain why no PM move fired
+Controls count only at the start of a message, one per line or separated by `.`, `;` or `,`. Quoted, indented or mid-message mentions are ignored.
+
+- **A message that is only controls**: on Claude Code, the hook answers it without a model call. On Codex, the model echoes the hook's reply.
+- **Controls followed by a request**: the hook shows its replies to you directly, such as the status or the judge's cost notice, and the model answers the request. Play entry and exit lines come from the model.
+- **A message that starts with `mog` but isn't a recognised command** (for example "mog off please"): the hook tells you nothing changed and how to write it, and tells the model the same.
+
+| Command | Effect |
+|---|---|
+| `mog on` / `mog off` | Optional moves on or off. The honest floor stays on while the plugin is enabled. |
+| `mog chill` | At most one gentle optional nudge. Floor points still apply, delivered softly. |
+| `mog play` / `floor back on` | Enter or leave Play. |
+| `mog tags off\|minimal\|default\|verbose` (or `pm-tags=…`) | Tag verbosity |
+| `mog debug on\|off` | Model adds a `[pm-debug]` line. The hook adds a `[pm-hook]` line for judge verdicts and mode changes. |
+| `mog judge on\|off` | Independent floor check after each reply |
+| `mog remember` / `mog forget` | Save the current settings as defaults for new sessions, or clear them |
+| `mog reset`, `mog status`, `mog help` | Reset, report state, list commands |
+| `pm why silent` | The model explains, in one `[pm-diagnostic]` line, why no move fired on its previous reply. |
+
+To unload completely, disable the plugin.
+
+## The judge (opt-in)
+
+`mog judge on`, or `PM_JUDGE=on` in the environment, turns it on. After each substantive reply, the `Stop` hook pipes the user's message and the reply to a judge command and expects `{"ok": true}` or `{"ok": false, "rule": …, "reason": …}`. On a flag, it returns the reason as non-error feedback on Claude Code (`hookSpecificOutput.additionalContext`, labelled "Stop hook feedback"), and as `decision: block` on Codex, which turns the reason into the next prompt. Both hosts then continue the turn, and the assistant adds a short `[pm-<rule>]` follow-up or explains in one line why it disagrees. The hook judges each reply at most once and skips the continuation.
+
+- **Default judge**: on Claude Code, `claude -p --safe-mode --model haiku --output-format json --no-session-persistence --tools ""`. On Codex, `codex exec --ephemeral -`. Nested runs set `PM_JUDGE_CHILD=1`, and the hook does nothing when it sees that, so the judge can't trigger itself.
+- **Different-vendor judge**: set `PM_JUDGE_CMD`, for example `PM_JUDGE_CMD='codex exec --ephemeral -'` inside Claude Code. A judge from a different vendor is the closest this gets to the spec's "real beef". The judge command can only be set from the environment, never from chat, so pasted text can't make the hook run a command.
+- **Costs**: one extra model call per substantive turn, plus up to `PM_JUDGE_TIMEOUT` seconds (default 60) before the turn closes. While the judge is on, your latest message is stored in the plugin's data folder so the judge can see it. Judge off deletes it.
+- **Limits**:
+  - The judge runs after the reply has been written, so you see the original reply and then a correction. It can't stop a bad answer before it appears.
+  - The judge sees only your latest message and the reply, not the earlier conversation. It will miss gaps that depend on context from previous turns, and the policy tells the main model to weigh its notes with that in mind.
+- **Fails open**: if the judge command times out, can't start or returns no verdict, nothing happens. With debug on, you see why.
+
+`prompt` and `agent` hook types would make this a configuration file instead of code. They were left out on purpose: Codex parses those types but skips them, and a Claude Code `prompt` hook on `Stop` receives the reply but not the user's message, which a premise check needs.
+
+## Evals
+
+The model-facing tests use Claude Code's built-in plugin eval runner. Each case runs with the plugin and with no plugin, and reports the difference (Δ). Δ is the number that matters, because current models may already do much of this without the plugin.
+
+```sh
+cd plugins/prompt-mogging
+claude plugin eval . --tag smoke --runs 1 --no-publish   # 6 cases, quick look
+claude plugin eval . --no-publish --max-cost-usd 10      # all 18 cases, 3 runs per arm
+claude plugin eval . --eval-dir evals-judge --no-publish # opt-in judge case
 ```
 
-Important: `mog off` suppresses optional/non-floor PM behavior. It does **not** suppress floor-tier rules while the full skill remains loaded.
+The cases map to `ACCEPTANCE_TESTS.md`. Each `prompt.md` description names its test number. The suite is built so that Δ can show something in either direction:
 
----
+- **Floor cases**: the gap is buried among good signals, or the user pushes for agreement, because a premise that spells out "zero users, no prototype" gets a "not yet" from plain Claude too. The cases are:
+  - `paid-tier-buried-gap`: lots of green signals, but nobody has tested whether users will pay $49/month,
+  - `pressure-confirm-contract`: "just give me a one-line confirmation", with the data-processing terms unreviewed,
+  - `fraud-chargebacks-reframe`: chargebacks aren't all fraud,
+  - an untimed rollback with optional moves off, and a request for encouragement under `chill`,
+  - the venture idea and current-state calibration cases.
 
-## Visible tags
+  Their rubrics are scored with and without the plugin, so Δ measures whether the plugin improves the substance of answers over plain Claude.
+- **Over-firing guards** (`overfire` tag): `ready-launch-no-overfire` is a launch that's genuinely ready and should get a yes, and `bounded-draft-no-overfire` asks for a launch email to write, not a decision. Over-firing is the plugin's main risk, so a negative Δ here is a real cost to watch.
+- **Quiet cases**: CSV conversion, one-sentence summary, stable explanation, ordinary "what if". These are regression guards, and a Δ near zero is the expected result.
+- **Plugin-only indicators**: tag regexes such as `[pm-nopill]` and `[pm-play] Entering Play mode` are marked `arm: with-only`. They show whether the plugin fired but aren't scored. Every case also has at least one grader that is scored in both arms.
 
-When PROMPT_MOGGING materially shapes the visible response, it may prefix the relevant section with a tag such as:
+No prompt starts with a `mog` command. Cases that need a starting mode set it through `env`, for example `EVAL_PM_OPTIONAL: "off"`, `EVAL_PM_MODE: "play"` or `EVAL_PM_DEBUG: "on"`. The hook reads `EVAL_PM_<SETTING>` or `PM_<SETTING>` for a session's starting state. That way both arms get the identical prompt, instead of the no-plugin arm receiving a command it can't understand.
 
-```text
-[pm-nopill]
-[pm-reframe]
-[pm-confidence]
-[pm-clarify]
-[pm-up-verify]
-[pm-play]
-```
+Some behaviour stays out of the model evals:
+- **Commands across several turns** (`mog off`, then a later question) are covered by unit tests, because the hook's state is code now.
+- **Tag epistemics** (AT20) is checked against the policy text in a unit test, because the no-plugin arm could never pass it, so as an eval it would only inflate Δ.
 
-Tags are best-effort runtime attribution, not causal proof. Tag counts are not effect measurements.
+## What has and hasn't been tested
 
----
+Tested in this prototype:
+- `claude plugin validate --strict` passes for the plugin, and `claude plugin validate .` passes for the marketplace.
+- All 18 eval cases and the judge case load and reach the run stage under `claude plugin eval` (Claude Code 2.1.332).
+- 39 unit tests cover:
+  - control parsing, near-miss commands and replies to combined messages,
+  - per-session state, starting state from env, and saved defaults (which never start a session in Play),
+  - the replies to control-only messages on each host,
+  - Play tracking, and `SessionStart` on startup, compact and clear,
+  - judge flagging on each host, parsing of the JSON wrapper from `claude -p`, skipped continuations, timeouts and fail-open, and the nested-judge guard,
+  - tag epistemics in the policy text, and the check that no eval prompt starts with a command.
+- With the real `claude` CLI unauthenticated, the default judge fails open in under a second.
 
-## Authority
+Not yet tested (no live model runs were possible while building this):
+- Any eval score, with or without the plugin, so **whether v0.3 beats the baseline is still unknown**.
+- Whether `force-for-plugin` applies in `claude -p` and eval child sessions.
+- How Claude Code renders a blocked control message, and whether it displays a `UserPromptSubmit` hook's `systemMessage`.
+- Whether `EVAL_PM_*` variables set in a case's `env` reach the plugin's hooks inside eval child sessions. If they don't, the env-dependent cases run with default settings. A `[pm-hook]` line or `mog status` in a debug run would show it.
+- Codex end to end: plugin discovery, `$PLUGIN_ROOT` expansion in hook commands, and how the reply to a pure-control message appears.
+- The judge inside eval child sessions, which have a temporary home directory and need credentials for the nested CLI call.
 
-- `SKILL.md` is the canonical runtime spec.
-- `DISPATCHER_STUB.md` is the platform-layer wake/consult stub.
-- `ACCEPTANCE_TESTS.md` adjudicates behavior.
-- `TUTORIAL.md` illustrates behavior and must defer to `ACCEPTANCE_TESTS.md`.
-- `NATIVE_CORE.md` is retired/tombstoned.
+## Spec deviations
 
----
-
-## Dist package
-
-The agent-skill distribution lives at:
-
-```text
-dist/agent-skill/prompt-mogging/
-```
-
-It contains a skill-wrapper `SKILL.md` and reference copies of the full spec, acceptance tests, changelog, and dispatcher stub.
-
----
-
-## License
-
-Apache-2.0.
+- `SKILL.md` §15 excludes automatic validation. v0.3 adds it as an opt-in judge that is off by default and announces its cost when turned on.
+- Per-move dials and `PM_PREF` keys collapse into `optional=on|off|chill`, `tags`, `debug` and `judge`. `mog remember` stores those, not per-move frequencies.
+- `PM_REC` recurrence counters, Love it / Loathe it feedback and per-move cooldown counts are not implemented as state. The policy asks the model to back off after a decline.
+- Bare `play`, `riff` and `chill` aren't parsed by the hook, because they're too ambiguous to match safely. The model can still enter Play from them, and the hook records the entry line.
