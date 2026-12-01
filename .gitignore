@@ -10,8 +10,6 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Release build output
-Prompt_Mogging_*_Release_Pack.zip
 
 # Plugin eval output
 plugins/prompt-mogging/evals/results/
