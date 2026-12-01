@@ -25,6 +25,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -62,7 +63,7 @@ CHOICES = {
 # at a line end or punctuation. "PM on Tuesday we met" and quoted or pasted
 # fragments therefore never change state.
 _PREFIX = r"(?:mog|pm|prompt[ _-]?mogging)"
-_END = r"(?=[ \t]*(?:$|[\n.;:!,]))"
+_END = r"(?=[ \t]*(?:$|[\r\n.;:!,]))"
 _FLAGS = re.IGNORECASE | re.MULTILINE
 
 CLAUSES: list[tuple[re.Pattern[str], str]] = [
@@ -86,12 +87,17 @@ CLAUSES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(rf"floor\s+back\s+on{_END}", _FLAGS), "floor_back_on"),
 ]
 
-_SEPARATORS = " \t\r\n.;:!,"
+# Indentation is preserved: a control must start at column 0 of its line, so an
+# indented example ("    mog judge on") never changes state. Blank lines before
+# the first control are skipped. After a control, separators on the same line
+# and any blank lines are consumed, but the next line's indentation is kept.
+_LEADING_BLANK_LINES = re.compile(r"(?:[ \t]*\r?\n)*")
+_AFTER_CONTROL = re.compile(r"[ \t.;:!,]*(?:(?:\r?\n[ \t]*)*\r?\n)?")
 
 
 def parse_controls(text: str) -> tuple[list[tuple[str, str]], str]:
     """Return the leading control actions and the rest of the message."""
-    rest = text.lstrip()
+    rest = text[_LEADING_BLANK_LINES.match(text).end():]
     actions: list[tuple[str, str]] = []
     while rest:
         for pattern, kind in CLAUSES:
@@ -105,7 +111,8 @@ def parse_controls(text: str) -> tuple[list[tuple[str, str]], str]:
                 actions.append(("rigor", ""))
             else:
                 actions.append((kind, value))
-            rest = rest[match.end():].lstrip(_SEPARATORS)
+            rest = rest[match.end():]
+            rest = rest[_AFTER_CONTROL.match(rest).end():]
             break
         else:
             break
@@ -460,8 +467,13 @@ def judge_command(host: str) -> list[str]:
             return shlex.split(raw)
         except ValueError:
             return []
+    # Default judges run from an empty temporary folder (see run_judge), so they
+    # never load the project's instructions, settings or MCP servers.
     if host == "codex":
-        return ["codex", "exec", "--ephemeral", "-"]
+        return [
+            "codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+            "--color", "never", "-",
+        ]
     return [
         "claude", "-p", "--safe-mode", "--model", "haiku", "--output-format", "json",
         "--no-session-persistence", "--tools", "",
@@ -481,7 +493,15 @@ def parse_verdict(stdout: str) -> dict | None:
         if isinstance(outer.get("ok"), bool):
             return outer
         if isinstance(outer.get("result"), str):
-            text = outer["result"]
+            text = outer["result"].strip()
+            # `claude -p --output-format json` wraps the model's text in `result`.
+            # Decode it as JSON first so braces inside the reason survive.
+            try:
+                inner = json.loads(text)
+            except ValueError:
+                inner = None
+            if isinstance(inner, dict) and isinstance(inner.get("ok"), bool):
+                return inner
     for match in reversed(list(_VERDICT_RE.finditer(text))):
         try:
             verdict = json.loads(match.group(0))
@@ -506,14 +526,18 @@ def run_judge(state: dict, reply: str, host: str) -> dict:
     except ValueError:
         timeout = 60.0
     try:
-        result = subprocess.run(
-            command,
-            input=prompt,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env={**os.environ, CHILD_ENV: "1"},
-        )
+        with tempfile.TemporaryDirectory(prefix="pm-judge-") as neutral_dir:
+            result = subprocess.run(
+                command,
+                input=prompt,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                # A custom PM_JUDGE_CMD keeps the hook's folder; the default judges
+                # run somewhere with no project files to pick up.
+                cwd=None if os.environ.get("PM_JUDGE_CMD") else neutral_dir,
+                env={**os.environ, CHILD_ENV: "1"},
+            )
     except subprocess.TimeoutExpired:
         return {"ok": None, "summary": f"skipped: judge timed out after {timeout:g}s"}
     except OSError as error:
@@ -534,11 +558,30 @@ def run_judge(state: dict, reply: str, host: str) -> dict:
 # Event handlers
 # --------------------------------------------------------------------------
 
-_PLAY_LINE = re.compile(r"^[ \t>*_]*\[pm-play\][ \t]*(Entering|Exiting) Play mode", re.MULTILINE)
+# Only an unquoted line counts: blockquotes (">") and fenced code are examples,
+# such as a review that quotes the Play-entry line, not a mode change.
+_PLAY_LINE = re.compile(r"^[ \t*_]*\[pm-play\][ \t]*(Entering|Exiting) Play mode", re.MULTILINE)
+_FENCE = re.compile(r"^[ \t]*(```|~~~)")
+
+
+def _unquoted_text(reply: str) -> str:
+    kept: list[str] = []
+    fence: str | None = None
+    for line in reply.splitlines():
+        marker = _FENCE.match(line)
+        if fence:
+            if marker and marker.group(1) == fence:
+                fence = None
+            continue
+        if marker:
+            fence = marker.group(1)
+            continue
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def play_transition(reply: str) -> str | None:
-    matches = _PLAY_LINE.findall(reply or "")
+    matches = _PLAY_LINE.findall(_unquoted_text(reply or ""))
     if not matches:
         return None
     return "play" if matches[-1] == "Entering" else "rigor"
@@ -567,7 +610,7 @@ def on_session_start(event: dict, host: str) -> dict | None:
     }
 
 
-_NEAR_MISS = re.compile(r"\s*(?:mog|prompt[ _-]?mogging)\b", re.IGNORECASE)
+_NEAR_MISS = re.compile(r"(?:[ \t]*\r?\n)*(?:mog|prompt[ _-]?mogging)\b", re.IGNORECASE)
 NEAR_MISS_TEXT = (
     "[pm] That message starts with \"mog\" but isn't a command I recognise, so no settings changed. "
     "Put commands first, each on its own line or followed by punctuation — for example `mog off` — "

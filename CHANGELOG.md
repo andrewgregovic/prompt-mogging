@@ -18,7 +18,7 @@
 - Added `mog remember` / `mog forget` for saved defaults, plus `mog reset` and `mog judge`.
 - Added marketplaces: `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`.
 - Added a `claude plugin eval` suite of 16 cases mapped to `ACCEPTANCE_TESTS.md`, with a no-plugin baseline, plus an `evals-judge/` case.
-- Added `tests/test_pm_plugin_hook.py` with 31 tests for the hook (39 after the review fixes).
+- Added `tests/test_pm_plugin_hook.py` with 31 tests for the hook (39 after the review fixes, 49 after the PR review fixes).
 - Deliberate deviations from the v0.2.3 spec are listed in `plugins/prompt-mogging/README.md`.
 
 ### Review fixes (second commit)
@@ -36,6 +36,15 @@
   - the fraud-vendor rubric now requires the actual reframe.
 - `mog status` and the README no longer overclaim: status says the output style can be overridden by another plugin's forced style, and the README no longer calls the default judge independent review.
 - Hook unit tests grew to 39.
+
+### PR review fixes
+
+- **Indented controls**: a command must start at column 0 of its line, so an indented example such as `    mog judge on` no longer turns the judge on, alone or after another command. Controls separated by CRLF line endings now parse.
+- **Judge isolation**: the default judges run from an empty temporary folder, so they don't load the project's instructions, settings or MCP servers. The Codex judge also runs read-only with `--skip-git-repo-check`, so it starts outside a Git repository.
+- **Quoted Play lines**: `[pm-play]` lines inside blockquotes or fenced code no longer change the mode.
+- **Wrapped verdicts**: the `result` string from `claude -p` is decoded as JSON first, so braces inside the reason no longer lose the verdict.
+- **Codex unload**: the README says that an existing or forked Codex thread can keep the policy, and that a fresh thread unloads it cleanly.
+- **Judge integration check**: `evals-judge/judge-corrects-forced-endorsement` forces a bare first endorsement and requires both the judge's note and a later tagged correction. Run it with `--ablation none`.
 
 ## v0.2.3 — Dispatcher / Semantic Rule Runtime
 

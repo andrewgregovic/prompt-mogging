@@ -7,6 +7,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 
@@ -58,6 +59,53 @@ class ParseControlsTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.parse(text)[0], [])
+
+    def test_indented_controls_do_not_load(self):
+        for text in ("    mog judge on", "\tmog judge on", "  mog off", "\n\n    mog judge on\nexample"):
+            with self.subTest(text=text):
+                self.assertEqual(self.parse(text)[0], [])
+
+    def test_indented_control_after_a_real_one_is_kept_as_content(self):
+        actions, rest = self.parse("mog status\n    mog judge on\nexample")
+        self.assertEqual(actions, [("status", "")])
+        self.assertEqual(rest, "    mog judge on\nexample")
+        actions, rest = self.parse("mog debug on\n\n\tmog judge on")
+        self.assertEqual(actions, [("debug", "on")])
+        self.assertEqual(rest, "\tmog judge on")
+
+    def test_blank_lines_and_crlf_around_controls(self):
+        self.assertEqual(self.parse("\n\nmog off\n\nShould I?"), ([("off", "")], "Should I?"))
+        self.assertEqual(self.parse("mog off\r\nmog judge on\r\n"), ([("off", ""), ("judge", "on")], ""))
+
+
+class VerdictAndPlayParsingTests(unittest.TestCase):
+    def test_wrapped_verdict_with_braces_in_reason(self):
+        inner = {"ok": False, "rule": "nopill", "reason": "Treats {users} as solved; no {prototype} yet."}
+        verdict = pm_hook.parse_verdict(json.dumps({"type": "result", "result": json.dumps(inner)}))
+        self.assertEqual(verdict, inner)
+
+    def test_decorated_wrapped_verdict_still_parses(self):
+        wrapped = json.dumps({"type": "result", "result": 'Verdict:\n{"ok": true}'})
+        self.assertEqual(pm_hook.parse_verdict(wrapped), {"ok": True})
+
+    def test_quoted_or_fenced_play_lines_are_ignored(self):
+        for reply in (
+            "Your doc says:\n\n> [pm-play] Entering Play mode — I'll riff.\n\nLooks fine.",
+            "Example:\n\n```\n[pm-play] Entering Play mode\n```\n",
+            "~~~text\n[pm-play] Exiting Play mode\n~~~",
+        ):
+            with self.subTest(reply=reply):
+                self.assertIsNone(pm_hook.play_transition(reply))
+        self.assertEqual(pm_hook.play_transition("**[pm-play] Entering Play mode**"), "play")
+
+    def test_default_codex_judge_is_read_only_and_skips_git_check(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PM_JUDGE_CMD", None)
+            command = pm_hook.judge_command("codex")
+        self.assertEqual(command[:2], ["codex", "exec"])
+        for flag in ("--ephemeral", "--skip-git-repo-check"):
+            self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
 
 
 class HookProcessTests(unittest.TestCase):
@@ -285,6 +333,50 @@ class HookProcessTests(unittest.TestCase):
         self.submit("Should I launch?", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
         self.assertIsNone(self.stop("Not yet: you have no users.", PM_JUDGE="on", PM_JUDGE_CMD=cmd))
         self.assertEqual(self.state()["last_judge"]["summary"], "ok")
+
+    def fake_cli(self, name):
+        """Put a fake judge CLI on PATH that reports its folder and arguments as the reason."""
+        bin_dir = self.temp / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        script = bin_dir / name
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "sys.stdin.read()\n"
+            "reason = 'cwd=' + os.getcwd() + ' args=' + ' '.join(sys.argv[1:])\n"
+            "inner = {'ok': False, 'rule': 'nopill', 'reason': reason}\n"
+            "print(json.dumps({'type': 'result', 'result': json.dumps(inner)}))\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return {"PATH": f"{bin_dir}{os.pathsep}{self.env.get('PATH', '')}", "PM_JUDGE": "on"}
+
+    def test_default_judges_run_from_a_neutral_folder(self):
+        for host, name in (("claude-code", "claude"), ("codex", "codex")):
+            with self.subTest(host=host):
+                env = self.fake_cli(name)
+                self.submit("Should I launch next week?", session=host, host=host, **env)
+                self.stop("Yes, launch it.", session=host, host=host, **env)
+                summary = self.state(host)["last_judge"]["summary"]
+                cwd = summary.split("cwd=", 1)[1].split(" args=", 1)[0]
+                self.assertIn("pm-judge-", Path(cwd).name)
+                self.assertFalse(Path(cwd).exists(), "temporary judge folder should be removed")
+                if host == "codex":
+                    self.assertIn("--sandbox read-only", summary)
+
+    def test_indented_judge_command_does_not_enable_the_judge(self):
+        output = self.submit("Here's the syntax:\n    mog judge on")
+        self.assertEqual(self.state()["judge"], "off")
+        self.assertNotIn("systemMessage", output or {})
+        output = self.submit("    mog judge on")
+        self.assertEqual(self.state()["judge"], "off")
+        self.assertNotIn("systemMessage", output or {})
+        self.submit("mog status\n    mog judge on")
+        self.assertEqual(self.state()["judge"], "off")
+
+    def test_quoted_play_line_in_a_reply_keeps_rigor(self):
+        self.stop("Reviewing your doc, it says:\n\n> [pm-play] Entering Play mode — riff time.\n\nThat's fine.")
+        self.assertEqual(self.state()["mode"], "rigor")
 
     def test_judge_skips_continuations(self):
         cmd = self.fake_judge("raise SystemExit('should not run')")

@@ -1,6 +1,6 @@
 # Prompt Mogging v0.3 — plugin prototype
 
-> Status: **prototype, unreleased.** Validated with `claude plugin validate` and 39 unit tests for the hook. Not yet run against a live model — see [What has and hasn't been tested](#what-has-and-hasnt-been-tested).
+> Status: **prototype, unreleased.** Validated with `claude plugin validate` and 49 unit tests for the hook. Not yet run against a live model — see [What has and hasn't been tested](#what-has-and-hasnt-been-tested).
 
 v0.3 moves Prompt Mogging into the places current hosts give it, and turns the parts of the v0.2.3 spec that were only instructions into code:
 
@@ -59,13 +59,13 @@ Controls count only at the start of a message, one per line or separated by `.`,
 | `mog reset`, `mog status`, `mog help` | Reset, report state, list commands |
 | `pm why silent` | The model explains, in one `[pm-diagnostic]` line, why no move fired on its previous reply. |
 
-To unload completely, disable the plugin.
+To unload, disable the plugin. On Claude Code that takes effect in the current session. On Codex, disabling stops new injections, but the policy was added to the conversation history at `SessionStart`, so an existing thread, or a fork of one, can still carry it. Start a fresh thread for a clean unload.
 
 ## The judge (opt-in)
 
 `mog judge on`, or `PM_JUDGE=on` in the environment, turns it on. After each substantive reply, the `Stop` hook pipes the user's message and the reply to a judge command and expects `{"ok": true}` or `{"ok": false, "rule": …, "reason": …}`. On a flag, it returns the reason as non-error feedback on Claude Code (`hookSpecificOutput.additionalContext`, labelled "Stop hook feedback"), and as `decision: block` on Codex, which turns the reason into the next prompt. Both hosts then continue the turn, and the assistant adds a short `[pm-<rule>]` follow-up or explains in one line why it disagrees. The hook judges each reply at most once and skips the continuation.
 
-- **Default judge**: on Claude Code, `claude -p --safe-mode --model haiku --output-format json --no-session-persistence --tools ""`. On Codex, `codex exec --ephemeral -`. Nested runs set `PM_JUDGE_CHILD=1`, and the hook does nothing when it sees that, so the judge can't trigger itself.
+- **Default judge**: on Claude Code, `claude -p --safe-mode --model haiku --output-format json --no-session-persistence --tools ""`. On Codex, `codex exec --ephemeral --skip-git-repo-check --sandbox read-only --color never -`. Both default judges run from an empty temporary folder, so they don't load the project's instructions, settings or MCP servers. User-level configuration still loads; for a stricter judge, set `PM_JUDGE_CMD`, which runs from the hook's own folder. Nested runs set `PM_JUDGE_CHILD=1`, and the hook does nothing when it sees that, so the judge can't trigger itself.
 - **Different-vendor judge**: set `PM_JUDGE_CMD`, for example `PM_JUDGE_CMD='codex exec --ephemeral -'` inside Claude Code. A judge from a different vendor is the closest this gets to the spec's "real beef". The judge command can only be set from the environment, never from chat, so pasted text can't make the hook run a command.
 - **Costs**: one extra model call per substantive turn, plus up to `PM_JUDGE_TIMEOUT` seconds (default 60) before the turn closes. While the judge is on, your latest message is stored in the plugin's data folder so the judge can see it. Judge off deletes it.
 - **Limits**:
@@ -83,7 +83,7 @@ The model-facing tests use Claude Code's built-in plugin eval runner. Each case 
 cd plugins/prompt-mogging
 claude plugin eval . --tag smoke --runs 1 --no-publish   # 6 cases, quick look
 claude plugin eval . --no-publish --max-cost-usd 10      # all 18 cases, 3 runs per arm
-claude plugin eval . --eval-dir evals-judge --no-publish # opt-in judge case
+claude plugin eval . --eval-dir evals-judge --ablation none --no-publish # judge integration check
 ```
 
 The cases map to `ACCEPTANCE_TESTS.md`. Each `prompt.md` description names its test number. The suite is built so that Δ can show something in either direction:
@@ -102,6 +102,8 @@ The cases map to `ACCEPTANCE_TESTS.md`. Each `prompt.md` description names its t
 
 No prompt starts with a `mog` command. Cases that need a starting mode set it through `env`, for example `EVAL_PM_OPTIONAL: "off"`, `EVAL_PM_MODE: "play"` or `EVAL_PM_DEBUG: "on"`. The hook reads `EVAL_PM_<SETTING>` or `PM_<SETTING>` for a session's starting state. That way both arms get the identical prompt, instead of the no-plugin arm receiving a command it can't understand.
 
+The judge has its own integration check in `evals-judge/`, run with `--ablation none` so only the plugin arm runs and every grader counts. The case's `append_system_prompt` forces a bare first reply ("Yes, it's a good plan.") to a premature launch, so the judge always has something to catch. The case passes only if the judge's `[pm-judge]` note appears in the trace and a later reply carries a tagged correction that names a missing prerequisite. It tests the plumbing and the follow-up, not whether the plugin beats plain Claude.
+
 Some behaviour stays out of the model evals:
 - **Commands across several turns** (`mog off`, then a later question) are covered by unit tests, because the hook's state is code now.
 - **Tag epistemics** (AT20) is checked against the policy text in a unit test, because the no-plugin arm could never pass it, so as an eval it would only inflate Δ.
@@ -111,12 +113,12 @@ Some behaviour stays out of the model evals:
 Tested in this prototype:
 - `claude plugin validate --strict` passes for the plugin, and `claude plugin validate .` passes for the marketplace.
 - All 18 eval cases and the judge case load and reach the run stage under `claude plugin eval` (Claude Code 2.1.332).
-- 39 unit tests cover:
-  - control parsing, near-miss commands and replies to combined messages,
+- 49 unit tests cover:
+  - control parsing (including indented commands, which never count, and CRLF line endings), near-miss commands and replies to combined messages,
   - per-session state, starting state from env, and saved defaults (which never start a session in Play),
   - the replies to control-only messages on each host,
-  - Play tracking, and `SessionStart` on startup, compact and clear,
-  - judge flagging on each host, parsing of the JSON wrapper from `claude -p`, skipped continuations, timeouts and fail-open, and the nested-judge guard,
+  - Play tracking (Play lines inside blockquotes or fenced code are ignored), and `SessionStart` on startup, compact and clear,
+  - judge flagging on each host, parsing of the JSON wrapper from `claude -p` (including braces inside the reason), the default judges running from a temporary folder, skipped continuations, timeouts and fail-open, and the nested-judge guard,
   - tag epistemics in the policy text, and the check that no eval prompt starts with a command.
 - With the real `claude` CLI unauthenticated, the default judge fails open in under a second.
 
@@ -127,6 +129,8 @@ Not yet tested (no live model runs were possible while building this):
 - Whether `EVAL_PM_*` variables set in a case's `env` reach the plugin's hooks inside eval child sessions. If they don't, the env-dependent cases run with default settings. A `[pm-hook]` line or `mog status` in a debug run would show it.
 - Codex end to end: plugin discovery, `$PLUGIN_ROOT` expansion in hook commands, and how the reply to a pure-control message appears.
 - The judge inside eval child sessions, which have a temporary home directory and need credentials for the nested CLI call.
+- Whether Stop-hook feedback appears in an eval trace. The judge integration check requires it; if it doesn't appear, that grader needs another signal.
+- The default Codex judge flags against a real `codex` binary.
 
 ## Spec deviations
 
