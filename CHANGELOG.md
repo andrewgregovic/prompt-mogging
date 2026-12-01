@@ -37,6 +37,12 @@
 - `mog status` and the README no longer overclaim: status says the output style can be overridden by another plugin's forced style, and the README no longer calls the default judge independent review.
 - Hook unit tests grew to 39.
 
+### `[pm-nopill]` scope
+
+- `[pm-nopill]` now applies only to go/no-go decisions. Choosing between options ("which vendor") and musing about an idea ("I might build X") get engagement or a reframe instead of a "not yet".
+- When `[pm-nopill]` and `[pm-reframe]` both fit, the policy tags what the user should do first: settle the right question (`[pm-reframe]`) or complete a prerequisite (`[pm-nopill]`).
+- Evals: `fraud-chargebacks-reframe` fails a `[pm-nopill]` in both arms, and a new over-firing guard, `idea-musing-no-not-yet`, brings the suite to 19 cases. A unit test pins the policy wording.
+
 ### PR review fixes
 
 - **Indented controls**: a command must start at column 0 of its line, so an indented example such as `    mog judge on` no longer turns the judge on, alone or after another command. Controls separated by CRLF line endings now parse.

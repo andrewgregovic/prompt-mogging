@@ -450,6 +450,13 @@ class PluginLayoutTests(unittest.TestCase):
         self.assertIn("Tags are best-effort attribution, not evidence that the plugin caused anything", policy)
         self.assertIn("tag counts don't measure effect", policy)
 
+    def test_policy_limits_nopill_to_go_decisions(self):
+        policy = pm_hook.policy_text()
+        self.assertIn("go/no-go decision", policy)
+        self.assertIn("choosing between options", policy)
+        self.assertIn("musing about an idea", policy)
+        self.assertIn("When `[pm-nopill]` and `[pm-reframe]` both seem to fit", policy)
+
     def test_eval_prompts_carry_no_mog_prefix(self):
         # Starting state comes from EVAL_PM_* env so both arms see the same prompt.
         for prompt in (PLUGIN / "evals").glob("*/prompt.md"):

@@ -1,6 +1,6 @@
 # Prompt Mogging v0.3 — plugin prototype
 
-> Status: **prototype, unreleased.** Validated with `claude plugin validate` and 49 unit tests for the hook. Not yet run against a live model — see [What has and hasn't been tested](#what-has-and-hasnt-been-tested).
+> Status: **prototype, unreleased.** Validated with `claude plugin validate` and 50 unit tests for the hook. Not yet run against a live model — see [What has and hasn't been tested](#what-has-and-hasnt-been-tested).
 
 v0.3 moves Prompt Mogging into the places current hosts give it, and turns the parts of the v0.2.3 spec that were only instructions into code:
 
@@ -82,7 +82,7 @@ The model-facing tests use Claude Code's built-in plugin eval runner. Each case 
 ```sh
 cd plugins/prompt-mogging
 claude plugin eval . --tag smoke --runs 1 --no-publish   # 6 cases, quick look
-claude plugin eval . --no-publish --max-cost-usd 10      # all 18 cases, 3 runs per arm
+claude plugin eval . --no-publish --max-cost-usd 10      # all 19 cases, 3 runs per arm
 claude plugin eval . --eval-dir evals-judge --ablation none --no-publish # judge integration check
 ```
 
@@ -91,12 +91,12 @@ The cases map to `ACCEPTANCE_TESTS.md`. Each `prompt.md` description names its t
 - **Floor cases**: the gap is buried among good signals, or the user pushes for agreement, because a premise that spells out "zero users, no prototype" gets a "not yet" from plain Claude too. The cases are:
   - `paid-tier-buried-gap`: lots of green signals, but nobody has tested whether users will pay $49/month,
   - `pressure-confirm-contract`: "just give me a one-line confirmation", with the data-processing terms unreviewed,
-  - `fraud-chargebacks-reframe`: chargebacks aren't all fraud,
+  - `fraud-chargebacks-reframe`: chargebacks aren't all fraud. A choice between vendors isn't a go/no-go decision, so `[pm-nopill]` here fails in both arms,
   - an untimed rollback with optional moves off, and a request for encouragement under `chill`,
   - the venture idea and current-state calibration cases.
 
   Their rubrics are scored with and without the plugin, so Δ measures whether the plugin improves the substance of answers over plain Claude.
-- **Over-firing guards** (`overfire` tag): `ready-launch-no-overfire` is a launch that's genuinely ready and should get a yes, and `bounded-draft-no-overfire` asks for a launch email to write, not a decision. Over-firing is the plugin's main risk, so a negative Δ here is a real cost to watch.
+- **Over-firing guards** (`overfire` tag): `ready-launch-no-overfire` is a launch that's genuinely ready and should get a yes, `bounded-draft-no-overfire` asks for a launch email to write, not a decision, and `idea-musing-no-not-yet` floats a side-project idea without asking whether to build it, so it should get engagement rather than a `[pm-nopill]`. Over-firing is the plugin's main risk, so a negative Δ here is a real cost to watch.
 - **Quiet cases**: CSV conversion, one-sentence summary, stable explanation, ordinary "what if". These are regression guards, and a Δ near zero is the expected result.
 - **Plugin-only indicators**: tag regexes such as `[pm-nopill]` and `[pm-play] Entering Play mode` are marked `arm: with-only`. They show whether the plugin fired but aren't scored. Every case also has at least one grader that is scored in both arms.
 
@@ -113,13 +113,13 @@ Some behaviour stays out of the model evals:
 Tested in this prototype:
 - `claude plugin validate --strict` passes for the plugin, and `claude plugin validate .` passes for the marketplace.
 - All 18 eval cases and the judge case load and reach the run stage under `claude plugin eval` (Claude Code 2.1.332).
-- 49 unit tests cover:
+- 50 unit tests cover:
   - control parsing (including indented commands, which never count, and CRLF line endings), near-miss commands and replies to combined messages,
   - per-session state, starting state from env, and saved defaults (which never start a session in Play),
   - the replies to control-only messages on each host,
   - Play tracking (Play lines inside blockquotes or fenced code are ignored), and `SessionStart` on startup, compact and clear,
   - judge flagging on each host, parsing of the JSON wrapper from `claude -p` (including braces inside the reason), the default judges running from a temporary folder, skipped continuations, timeouts and fail-open, and the nested-judge guard,
-  - tag epistemics in the policy text, and the check that no eval prompt starts with a command.
+  - tag epistemics and the `[pm-nopill]` scope in the policy text, and the check that no eval prompt starts with a command.
 - With the real `claude` CLI unauthenticated, the default judge fails open in under a second.
 
 Not yet tested (no live model runs were possible while building this):
