@@ -2,6 +2,14 @@
 
 ## v0.3.0 — Plugin prototype (unreleased)
 
+### Purpose and stated outcome
+
+- The README now states the project's purpose: get the user's own input into AI-assisted work and make the output cheap to check, asking for more thinking only where it changes the result.
+- Added the stated outcome. On consequential work the model records what the user wants in one `[pm-outcome]` line. The `Stop` hook stores it in versioned session state (quoted, indented and fenced lines don't count), and every turn's `[pm-state]` note carries it.
+- The judge's prompt includes the stated outcome when one exists, as context rather than a fourth rule. The policy tells the model to pass it to `floor-finder`, and the agent tests plans against it.
+- New controls: `mog outcome: …` sets it and `mog outcome clear` clears it. Setting needs the `mog` prefix and a colon, so text like "PM outcome review" never counts. `mog status` shows the outcome and `mog reset` clears it.
+- The plugin never shows the user a score against the outcome.
+
 ### v0.2.3 components retired
 
 - Moved to `archived/v0.2.3/`, keeping their original paths: `DISPATCHER_STUB.md`, `BUILD_MANIFEST.md`, `PATCH_NOTES.md`, `TUTORIAL.md`, `CLAUDE_REVIEW_PROMPT_v0_2_3.md`, `adapters/`, `deprecated/`, `dist/`, the four v0.2.3 scripts (`build_agent_skill.py`, `build_release.py`, `prompt_mogging_hook.py`, `validate_release.py`) and `tests/test_prompt_mogging_hook.py`.

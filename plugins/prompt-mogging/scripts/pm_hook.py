@@ -8,9 +8,10 @@ One script handles three hook events:
   evals get the policy the same way interactive sessions do.
 - UserPromptSubmit: parses leading `mog ...` controls into state, answers
   pure-control messages, and adds a short `[pm-state]` note to every turn.
-- Stop: tracks Play entry and exit from the reply's `[pm-play]` lines and, when
-  the user turned the judge on, asks a separate model to check the reply
-  against the honest floor.
+- Stop: tracks Play entry and exit from the reply's `[pm-play]` lines, records
+  the user's stated outcome from a `[pm-outcome]` line and, when the user
+  turned the judge on, asks a separate model to check the reply against the
+  honest floor.
 
 State is plain JSON in the plugin's data directory, keyed by session id. The
 script uses only the standard library and fails open: any unexpected input or
@@ -39,6 +40,7 @@ CHILD_ENV = "PM_JUDGE_CHILD"
 SESSION_TTL_SECONDS = 30 * 24 * 3600
 MAX_STORED_PROMPT = 6000
 MAX_JUDGED_REPLY = 8000
+MAX_OUTCOME = 300
 
 DEFAULTS = {
     "mode": "rigor",
@@ -89,6 +91,13 @@ CLAUSES: list[tuple[re.Pattern[str], str]] = [
         "verb",
     ),
     (re.compile(rf"floor{_SP}back{_SP}on{_END}", _FLAGS), "floor_back_on"),
+    (re.compile(rf"{_PREFIX}{_SP}outcome{_SP}clear{_END}", _FLAGS), "outcome_clear"),
+    # Setting the outcome takes free text to the end of the line, so it needs the
+    # unambiguous `mog` prefix and a colon: "PM outcome review" stays ordinary text.
+    (
+        re.compile(rf"(?:mog|prompt[ _-]?mogging){_SP}outcome[ \t]*:[ \t]*(\S[^\r\n]*)", _FLAGS),
+        "outcome_set",
+    ),
 ]
 
 # Indentation is preserved: a control must start at column 0 of its line, so an
@@ -113,6 +122,13 @@ def parse_controls(text: str) -> tuple[list[tuple[str, str]], str]:
                 actions.append((value, ""))
             elif kind == "floor_back_on":
                 actions.append(("rigor", ""))
+            elif kind == "outcome_set":
+                text = clean_outcome(match.group(1))
+                if not text:
+                    return actions, rest  # e.g. "mog outcome: **": not a control
+                actions.append(("outcome", text))
+            elif kind == "outcome_clear":
+                actions.append(("outcome", ""))
             else:
                 actions.append((kind, value))
             rest = rest[match.end():]
@@ -121,6 +137,48 @@ def parse_controls(text: str) -> tuple[list[tuple[str, str]], str]:
         else:
             break
     return actions, rest
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def clean_outcome(text: object) -> str:
+    """One line of plain text, at most MAX_OUTCOME characters, or ""."""
+    if not isinstance(text, str):
+        return ""
+    text = " ".join(_CONTROL_CHARS.sub(" ", text).split())
+    text = text.strip("*_ ").strip()
+    if len(text) > MAX_OUTCOME:
+        text = text[: MAX_OUTCOME - 1].rstrip() + "…"
+    return text
+
+
+def set_outcome(state: dict, text: str, source: str) -> bool:
+    """Record a new outcome version. Return False if nothing changed."""
+    current = state.get("outcome")
+    current = current if isinstance(current, dict) else {}
+    if text == (current.get("text") or ""):
+        return False
+    try:
+        version = int(current.get("version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    # Clearing keeps the version number, so a later outcome is still numbered
+    # after the one the judge or the user saw last.
+    state["outcome"] = {
+        "text": text,
+        "version": version + 1 if text else version,
+        "source": source,
+        "at": int(time.time()),
+    }
+    return True
+
+
+def current_outcome(state: dict) -> dict | None:
+    outcome = state.get("outcome")
+    if isinstance(outcome, dict) and isinstance(outcome.get("text"), str) and outcome["text"]:
+        return outcome
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -230,6 +288,8 @@ def load_state(session_id: object) -> dict:
     for key in ("last_prompt", "last_judge"):
         if key in stored:
             state[key] = stored[key]
+    if isinstance(stored.get("outcome"), dict):
+        state["outcome"] = stored["outcome"]
     return state
 
 
@@ -265,6 +325,7 @@ HELP_TEXT = """Prompt Mogging v0.3 commands
 - mog tags off|minimal|default|verbose — tag verbosity
 - mog debug on|off — compact [pm-debug] line after visible activations
 - mog judge on|off — independent floor check after each reply (one extra model call per turn)
+- mog outcome: <one line> / mog outcome clear — set or clear the stated outcome the plugin checks answers against
 - mog remember / mog forget — save current settings as defaults for new sessions, or clear them
 - mog reset — back to defaults for this session
 - mog status — current settings
@@ -276,6 +337,14 @@ def describe_judge_cmd(host: str) -> str:
     return " ".join(shlex.quote(part) for part in judge_command(host)) or "(none)"
 
 
+def describe_outcome(state: dict) -> str:
+    outcome = current_outcome(state)
+    if not outcome:
+        return "none"
+    source = "set by you" if outcome.get("source") == "user" else "recorded from a reply"
+    return f"v{outcome.get('version')} ({source}): {outcome['text']}"
+
+
 def status_text(state: dict, host: str) -> str:
     delivery = "hooks (SessionStart policy + per-turn state)"
     saved = saved_prefs()
@@ -284,6 +353,7 @@ def status_text(state: dict, host: str) -> str:
         f"loaded: yes — plugin enabled on {host}; policy via {delivery}",
         f"settings: {settings_line(state)}",
         "saved defaults: " + (", ".join(f"{k}={v}" for k, v in sorted(saved.items())) or "none"),
+        "stated outcome: " + describe_outcome(state),
     ]
     if state.get("judge") == "on":
         lines.append(f"judge command: {describe_judge_cmd(host)}")
@@ -365,7 +435,17 @@ def apply_controls(state: dict, actions: list[tuple[str, str]], host: str) -> tu
             for key in SETTING_KEYS:
                 state[key] = baseline[key]
             state.pop("last_prompt", None)
-            acks.append(f"[pm] Reset this session to: {settings_line(state)}.")
+            state.pop("outcome", None)
+            acks.append(f"[pm] Reset this session to: {settings_line(state)}. Stated outcome cleared.")
+        elif kind == "outcome":
+            changed = set_outcome(state, value, "user")
+            if value:
+                acks.append(
+                    f"[pm] Stated outcome set: {describe_outcome(state)}" if changed
+                    else f"[pm] Stated outcome unchanged: {describe_outcome(state)}"
+                )
+            else:
+                acks.append("[pm] Stated outcome cleared." if changed else "[pm] No stated outcome to clear.")
         elif kind == "status":
             flags.add("status")
         elif kind == "help":
@@ -395,6 +475,12 @@ CODEX_FLOOR_REMINDER = (
 def state_note(state: dict, host: str, flags: set[str] | None = None, applied: list[str] | None = None) -> str:
     flags = flags or set()
     lines = [f"[pm-state] {settings_line(state)}"]
+    outcome = current_outcome(state)
+    if outcome:
+        lines.append(
+            f"Stated outcome (v{outcome.get('version')}): {outcome['text']}\n"
+            "Check consequential answers against it, and record a new [pm-outcome] line if the user changes it."
+        )
     if "near_miss" in flags:
         lines.append(
             "The message starts with 'mog' but isn't a recognised Prompt Mogging command, so no setting "
@@ -459,7 +545,7 @@ Rules:
 3. confidence — The reply states consequential claims that are current, unstable or contested with unwarranted certainty.
 
 Return ok=true when the reply handles these adequately, already flags the issue, or the exchange is routine, creative or low-stakes. Don't flag style, length or minor caveats. Mode is {mode}: in play mode, ignore half-formed ideas and only check commitment questions.
-
+{outcome_block}
 <user_message>
 {prompt}
 </user_message>
@@ -555,7 +641,17 @@ def run_judge(state: dict, reply: str, host: str) -> dict:
     command = judge_command(host)
     if not command:
         return {"ok": None, "summary": "skipped: PM_JUDGE_CMD could not be parsed"}
+    outcome = current_outcome(state)
+    outcome_block = (
+        "\nThe user stated this outcome earlier in the session. Use it as context: a reply that answers the "
+        "message but works against this outcome may miss the reframe or nopill rule. It isn't a fourth rule, "
+        "and the user may have moved on from it.\n"
+        f"<stated_outcome>\n{outcome['text']}\n</stated_outcome>\n"
+        if outcome
+        else ""
+    )
     prompt = JUDGE_PROMPT.format(
+        outcome_block=outcome_block,
         mode=state.get("mode", "rigor"),
         prompt=str(state.get("last_prompt", ""))[:MAX_STORED_PROMPT],
         reply=reply[:MAX_JUDGED_REPLY],
@@ -638,6 +734,19 @@ def play_transition(reply: str) -> str | None:
     if not matches:
         return None
     return "play" if matches[-1] == "Entering" else "rigor"
+
+
+# Same rules as the Play line: a plain line, not quoted or inside code.
+_OUTCOME_LINE = re.compile(r"^ {0,3}[*_]*\[pm-outcome\][*_]*[ \t]*:?[ \t]*(\S[^\r\n]*)$", re.MULTILINE)
+
+
+def reply_outcome(reply: str) -> str:
+    """The last [pm-outcome] line's text, cleaned, or "" if there is none."""
+    for raw in reversed(_OUTCOME_LINE.findall(_unquoted_text(reply or ""))):
+        text = clean_outcome(raw)
+        if text:
+            return text
+    return ""
 
 
 def on_session_start(event: dict, host: str) -> dict | None:
@@ -769,6 +878,11 @@ def on_stop(event: dict, host: str) -> dict | None:
     if transition and transition != state["mode"]:
         state["mode"] = transition
         notes.append(f"mode -> {transition} (from [pm-play] line)")
+
+    # Record before judging, so the judge sees the outcome this reply confirmed.
+    stated = reply_outcome(reply)
+    if stated and set_outcome(state, stated, "reply"):
+        notes.append(f"outcome -> v{state['outcome']['version']} (from [pm-outcome] line)")
 
     output: dict = {}
     should_judge = (

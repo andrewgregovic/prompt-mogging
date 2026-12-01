@@ -74,6 +74,28 @@ class ParseControlsTests(unittest.TestCase):
         self.assertEqual(actions, [("debug", "on")])
         self.assertEqual(rest, "\tmog judge on")
 
+    def test_outcome_controls(self):
+        self.assertEqual(
+            self.parse("mog outcome: Cut churn, keep margin. For the board"),
+            ([("outcome", "Cut churn, keep margin. For the board")], ""),
+        )
+        self.assertEqual(self.parse("mog outcome clear"), ([("outcome", "")], ""))
+        self.assertEqual(self.parse("pm outcome clear."), ([("outcome", "")], ""))
+        actions, rest = self.parse("mog outcome: A board-ready plan\nDraft the outline")
+        self.assertEqual(actions, [("outcome", "A board-ready plan")])
+        self.assertEqual(rest, "Draft the outline")
+
+    def test_outcome_lookalikes_are_not_controls(self):
+        for text in (
+            "PM outcome review is tomorrow",
+            "pm outcome: the meeting went well",
+            "mog outcome the board plan",
+            "mog outcome: **",
+            "    mog outcome: indented example",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.parse(text)[0], [])
+
     def test_blank_lines_and_crlf_around_controls(self):
         self.assertEqual(self.parse("\n\nmog off\n\nShould I?"), ([("off", "")], "Should I?"))
         self.assertEqual(self.parse("mog off\r\nmog judge on\r\n"), ([("off", ""), ("judge", "on")], ""))
@@ -98,6 +120,30 @@ class VerdictAndPlayParsingTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assertIsNone(pm_hook.play_transition(reply))
         self.assertEqual(pm_hook.play_transition("**[pm-play] Entering Play mode**"), "play")
+
+    def test_outcome_line_is_read_from_plain_lines_only(self):
+        self.assertEqual(
+            pm_hook.reply_outcome("Got it.\n\n[pm-outcome] A one-page churn plan the board can decide from\n\nPlan:"),
+            "A one-page churn plan the board can decide from",
+        )
+        self.assertEqual(pm_hook.reply_outcome("**[pm-outcome]** Fewer chase calls on simple claims**"),
+                         "Fewer chase calls on simple claims")
+        self.assertEqual(pm_hook.reply_outcome("[pm-outcome] first\n\n[pm-outcome]: second"), "second")
+        for reply in (
+            "The policy says:\n\n> [pm-outcome] An example outcome",
+            "```\n[pm-outcome] An example outcome\n```",
+            "    [pm-outcome] An indented example",
+            "Mid-sentence [pm-outcome] mentions don't count",
+            "[pm-outcome]",
+        ):
+            with self.subTest(reply=reply):
+                self.assertEqual(pm_hook.reply_outcome(reply), "")
+
+    def test_outcome_is_one_bounded_line(self):
+        long = pm_hook.reply_outcome("[pm-outcome] " + "word " * 200)
+        self.assertLessEqual(len(long), pm_hook.MAX_OUTCOME)
+        self.assertTrue(long.endswith("…"))
+        self.assertEqual(pm_hook.clean_outcome("a\tb\x07  c"), "a b c")
 
     def test_default_codex_judge_is_read_only_and_skips_git_check(self):
         with unittest.mock.patch.dict(os.environ, {}, clear=False):
@@ -289,6 +335,63 @@ class HookProcessTests(unittest.TestCase):
         self.assertEqual(self.state()["mode"], "play")
         self.stop("[pm-play] Exiting Play mode — floor's back on.")
         self.assertEqual(self.state()["mode"], "rigor")
+
+    # Stop: stated outcome --------------------------------------------------
+
+    OUTCOME = "A one-page churn plan the board can decide from"
+
+    def test_outcome_line_is_stored_and_shown_on_later_turns(self):
+        self.stop(f"Understood.\n\n[pm-outcome] {self.OUTCOME}\n\nHere's the outline.")
+        stored = self.state()["outcome"]
+        self.assertEqual((stored["text"], stored["version"], stored["source"]), (self.OUTCOME, 1, "reply"))
+        note = self.context(self.submit("Now draft section two."))
+        self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", note)
+
+    def test_outcome_versions_only_on_change(self):
+        self.stop(f"[pm-outcome] {self.OUTCOME}")
+        self.stop(f"[pm-outcome] {self.OUTCOME}")
+        self.assertEqual(self.state()["outcome"]["version"], 1)
+        self.stop("[pm-outcome] A two-page plan for the exec team")
+        self.assertEqual(self.state()["outcome"]["version"], 2)
+        self.stop("A reply with no outcome line.")
+        self.assertEqual(self.state()["outcome"]["text"], "A two-page plan for the exec team")
+
+    def test_no_outcome_means_no_note_line(self):
+        self.stop("Sure, converted.")
+        self.assertNotIn("outcome", self.state())
+        self.assertNotIn("Stated outcome", self.context(self.submit("Thanks")))
+
+    def test_user_sets_shows_and_clears_the_outcome(self):
+        output = self.submit(f"mog outcome: {self.OUTCOME}")
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(f"Stated outcome set: v1 (set by you): {self.OUTCOME}", output["reason"])
+        self.assertIn(f"stated outcome: v1 (set by you): {self.OUTCOME}", self.submit("mog status")["reason"])
+        self.assertIn("Stated outcome cleared.", self.submit("mog outcome clear")["reason"])
+        self.assertIn("stated outcome: none", self.submit("mog status")["reason"])
+        self.assertIn("No stated outcome to clear.", self.submit("mog outcome clear")["reason"])
+        # A later outcome is numbered after the one that was cleared.
+        self.submit("mog outcome: Something new")
+        self.assertEqual(self.state()["outcome"]["version"], 2)
+
+    def test_outcome_with_a_request_reaches_the_model_in_the_same_turn(self):
+        output = self.submit(f"mog outcome: {self.OUTCOME}\nDraft the outline.")
+        self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", self.context(output))
+        self.assertIn("Stated outcome set", output["systemMessage"])
+
+    def test_reset_and_clear_drop_the_outcome_but_compact_keeps_it(self):
+        self.stop(f"[pm-outcome] {self.OUTCOME}")
+        compact = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "compact"})
+        self.assertIn(self.OUTCOME, self.context(compact))
+        cleared = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "clear"})
+        self.assertNotIn(self.OUTCOME, self.context(cleared))
+        self.stop(f"[pm-outcome] {self.OUTCOME}")
+        self.assertIn("Stated outcome cleared", self.submit("mog reset")["reason"])
+        self.assertNotIn("outcome", self.state())
+
+    def test_outcome_change_is_reported_in_debug(self):
+        self.submit("mog debug on")
+        output = self.stop(f"[pm-outcome] {self.OUTCOME}")
+        self.assertIn("outcome -> v1 (from [pm-outcome] line)", output["systemMessage"])
 
     # Stop: judge -----------------------------------------------------------
 
@@ -486,6 +589,45 @@ class HookProcessTests(unittest.TestCase):
         self.assertIsNone(self.stop("[pm-reframe] First split the chargebacks by reason code.", PM_JUDGE="on", PM_JUDGE_CMD=cmd))
         self.assertEqual(self.state()["last_judge"]["summary"], "ok")
 
+    def test_judge_receives_the_stated_outcome(self):
+        cmd = self.fake_judge(
+            """
+            import json, sys
+            prompt = sys.stdin.read()
+            assert "<stated_outcome>\\nCut churn without discounting\\n</stated_outcome>" in prompt, prompt
+            assert "isn't a fourth rule" in prompt
+            print(json.dumps({"ok": True}))
+            """
+        )
+        self.submit("mog outcome: Cut churn without discounting", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        self.submit("Should we offer 30% off to at-risk accounts?", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        self.assertIsNone(self.stop("Yes, offer the discount.", PM_JUDGE="on", PM_JUDGE_CMD=cmd))
+        self.assertEqual(self.state()["last_judge"]["summary"], "ok")
+
+    def test_judge_sees_an_outcome_recorded_in_the_reply_it_judges(self):
+        cmd = self.fake_judge(
+            """
+            import json, sys
+            assert "<stated_outcome>\\nA plan the board can decide from\\n</stated_outcome>" in sys.stdin.read()
+            print(json.dumps({"ok": True}))
+            """
+        )
+        self.submit("Write me a churn plan for the board.", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        self.stop("[pm-outcome] A plan the board can decide from\n\nPlan: ...", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        self.assertEqual(self.state()["last_judge"]["summary"], "ok")
+
+    def test_judge_prompt_has_no_outcome_block_without_an_outcome(self):
+        cmd = self.fake_judge(
+            """
+            import json, sys
+            assert "stated_outcome" not in sys.stdin.read()
+            print(json.dumps({"ok": True}))
+            """
+        )
+        self.submit("Should I launch?", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        self.stop("Not yet.", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        self.assertEqual(self.state()["last_judge"]["summary"], "ok")
+
     def test_judge_skips_continuations(self):
         cmd = self.fake_judge("raise SystemExit('should not run')")
         self.submit("Should I launch?", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
@@ -558,6 +700,15 @@ class PluginLayoutTests(unittest.TestCase):
         policy = pm_hook.policy_text()
         self.assertIn("Tags are best-effort attribution, not evidence that the plugin caused anything", policy)
         self.assertIn("tag counts don't measure effect", policy)
+
+    def test_policy_and_floor_finder_carry_the_stated_outcome(self):
+        policy = pm_hook.policy_text()
+        self.assertIn("`[pm-outcome] <the end state and who it's for", policy)
+        self.assertIn("write it at every tag level and never inside a quote or code block", policy)
+        self.assertIn("`mog outcome clear`", policy)
+        self.assertIn("the plan, the stated outcome and the user's own constraints", policy)
+        agent = (PLUGIN / "agents" / "floor-finder.md").read_text(encoding="utf-8")
+        self.assertIn("the user's stated outcome", agent)
 
     NOPILL_SCOPE_PHRASES = (
         "go/no-go",

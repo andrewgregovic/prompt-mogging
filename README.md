@@ -1,6 +1,12 @@
 # Prompt Mogging v0.3 — plugin prototype
 
-> Status: **prototype, unreleased.** Validated with `claude plugin validate` and 58 unit tests for the hook. Not yet run against a live model — see [What has and hasn't been tested](#what-has-and-hasnt-been-tested).
+> Status: **prototype, unreleased.** Validated with `claude plugin validate` and 73 unit tests for the hook. Not yet run against a live model — see [What has and hasn't been tested](#what-has-and-hasnt-been-tested).
+
+## Purpose
+
+Prompt Mogging exists to get your own input into AI-assisted work, and to make the AI's output cheap to check. Your input means what only you can supply: what the work is for, context the AI can't see, the trade-offs you'd make and the accountability you carry. The plugin asks you to think harder only where your answer would change the result. On routine work it stays quiet.
+
+This sets the bar for every behaviour: a move earns its place when it gets that input in, or makes an answer easier to verify, and it costs you less attention than it saves. The evidence behind this choice: forcing people to engage before seeing AI output reduces overreliance, but users dislike it and the benefit is uneven, and friction that fires too often gets ignored.
 
 v0.3 moves Prompt Mogging into the places current hosts give it, and turns the parts of the v0.2.3 spec that were only instructions into code:
 
@@ -55,11 +61,18 @@ Controls count only at the start of a message, one per line or separated by `.`,
 | `mog tags off\|minimal\|default\|verbose` (or `pm-tags=…`) | Tag verbosity |
 | `mog debug on\|off` | Model adds a `[pm-debug]` line. The hook adds a `[pm-hook]` line for judge verdicts and mode changes. |
 | `mog judge on\|off` | Independent floor check after each reply |
+| `mog outcome: <one line>` / `mog outcome clear` | Set or clear the stated outcome (see below). Setting needs the `mog` prefix and the colon. |
 | `mog remember` / `mog forget` | Save the current settings as defaults for new sessions, or clear them |
 | `mog reset`, `mog status`, `mog help` | Reset, report state, list commands |
 | `pm why silent` | The model explains, in one `[pm-diagnostic]` line, why no move fired on its previous reply. |
 
 To unload, disable the plugin. On Claude Code that takes effect in the current session. On Codex, disabling stops new injections, but the policy was added to the conversation history at `SessionStart`, so an existing thread, or a fork of one, can still carry it. Start a fresh thread for a clean unload.
+
+### Stated outcome
+
+On consequential work, when you state or confirm what the work should achieve, the model records it in one line, `[pm-outcome] …`. The `Stop` hook reads that line, the same way it reads Play entry lines, and stores the outcome in session state with a version number. Quoted, indented or fenced lines don't count. From then on, every turn's `[pm-state]` note carries the outcome, so it survives long threads and compaction. The judge also receives it, and the policy tells the model to pass it to `floor-finder`. The point is to check answers against what you said you wanted, not against how polished they read.
+
+You can set it yourself with `mog outcome: …`, clear it with `mog outcome clear`, and see it in `mog status`. `mog reset` and a new or cleared session drop it. The outcome is stored in plain text in the plugin's data folder, like the judge's copy of your last message. The plugin never shows you a score against it.
 
 ## The judge (opt-in)
 
@@ -70,7 +83,7 @@ To unload, disable the plugin. On Claude Code that takes effect in the current s
 - **Costs**: one extra model call per substantive turn, plus up to `PM_JUDGE_TIMEOUT` seconds (default 60) before the turn closes. While the judge is on, your latest message is stored in the plugin's data folder so the judge can see it. Judge off deletes it.
 - **Limits**:
   - The judge runs after the reply has been written, so you see the original reply and then a correction. It can't stop a bad answer before it appears.
-  - The judge sees only your latest message and the reply, not the earlier conversation. It will miss gaps that depend on context from previous turns, and the policy tells the main model to weigh its notes with that in mind.
+  - The judge sees only your latest message, the reply and the stated outcome if one is recorded, not the earlier conversation. It will miss gaps that depend on other context from previous turns, and the policy tells the main model to weigh its notes with that in mind.
 - **Fails open**: if the judge command times out, can't start or returns no verdict, nothing happens. With debug on, you see why.
 
 `prompt` and `agent` hook types would make this a configuration file instead of code. They were left out on purpose: Codex parses those types but skips them, and a Claude Code `prompt` hook on `Stop` receives the reply but not the user's message, which a premise check needs.
@@ -114,17 +127,19 @@ Some behaviour stays out of the model evals:
 Tested in this prototype:
 - `claude plugin validate --strict` passes for the plugin, and `claude plugin validate .` passes for the marketplace.
 - All 18 eval cases and the judge case load and reach the run stage under `claude plugin eval` (Claude Code 2.1.332).
-- 58 unit tests cover:
+- 73 unit tests cover:
   - control parsing (including indented commands and commands split across lines, which never count, and CRLF line endings), near-miss commands and replies to combined messages,
   - per-session state, starting state from env, saved defaults (which never start a session in Play), and owner-only state files,
   - the replies to control-only messages on each host,
   - Play tracking (Play lines inside blockquotes, indented code and fenced code, including nested fences, are ignored), and the policy plus state injected at `SessionStart` on both hosts for startup, resume, compact and clear,
   - judge flagging on each host, parsing of the JSON wrapper from `claude -p` (including braces inside the reason), the built-in judges running from a temporary folder, the Codex judge's isolated home, `PM_JUDGE_HOST`, the eval verdict file, skipped continuations, timeouts and fail-open, and the nested-judge guard,
+  - the stated outcome: reading `[pm-outcome]` lines (quoted, indented and fenced ones are ignored), versioning only on change, `mog outcome:` and `mog outcome clear` (including look-alikes that never count), the outcome in the state note, `mog status`, reset, compact and clear, and the judge receiving it, including an outcome recorded in the reply being judged,
   - tag epistemics in the policy text, and the `[pm-nopill]` scope being the same in the policy, the judge's rubric and the Codex reminder, and the check that no eval prompt starts with a command.
 - With the real `claude` CLI unauthenticated, the default judge fails open in under a second.
 
 Not yet tested (no live model runs were possible while building this):
 - Any eval score, with or without the plugin, so **whether v0.3 beats the baseline is still unknown**.
+- Whether the model writes `[pm-outcome]` lines when it should, and only then. No eval covers it yet.
 - That a headless `claude -p` session's first request carries the policy and state. The hook output is unit-tested; the request itself hasn't been checked against a local API stub yet.
 - How Claude Code renders a blocked control message, and whether it displays a `UserPromptSubmit` hook's `systemMessage`.
 - Whether `EVAL_PM_*` variables set in a case's `env` reach the plugin's hooks inside eval child sessions. If they don't, the env-dependent cases run with default settings. A `[pm-hook]` line or `mog status` in a debug run would show it.
