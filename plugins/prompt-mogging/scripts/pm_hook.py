@@ -1,0 +1,665 @@
+#!/usr/bin/env python3
+"""Prompt Mogging v0.3 hook for Claude Code and Codex plugins.
+
+One script handles three hook events:
+
+- SessionStart: starts or restores per-session state. On Codex, which has no
+  output styles, it also injects the policy text.
+- UserPromptSubmit: parses leading `mog ...` controls into state, answers
+  pure-control messages, and adds a short `[pm-state]` note to every turn.
+- Stop: tracks Play entry and exit from the reply's `[pm-play]` lines and, when
+  the user turned the judge on, asks a separate model to check the reply
+  against the honest floor.
+
+State is plain JSON in the plugin's data directory, keyed by session id. The
+script uses only the standard library and fails open: any unexpected input or
+error produces no output, so the host carries on normally.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VERSION = "0.3.0"
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+STYLE_FILE = PLUGIN_ROOT / "output-styles" / "prompt-mogging.md"
+
+HOSTS = ("claude-code", "codex")
+CHILD_ENV = "PM_JUDGE_CHILD"
+SESSION_TTL_SECONDS = 30 * 24 * 3600
+MAX_STORED_PROMPT = 6000
+MAX_JUDGED_REPLY = 8000
+
+DEFAULTS = {
+    "mode": "rigor",
+    "optional": "on",
+    "tags": "default",
+    "debug": "off",
+    "judge": "off",
+}
+SETTING_KEYS = tuple(DEFAULTS)
+CHOICES = {
+    "mode": {"rigor", "play"},
+    "optional": {"on", "off", "chill"},
+    "tags": {"off", "minimal", "default", "verbose"},
+    "debug": {"on", "off"},
+    "judge": {"on", "off"},
+}
+
+# --------------------------------------------------------------------------
+# Control parsing
+# --------------------------------------------------------------------------
+
+# Controls count only at the very start of a message, and each clause must end
+# at a line end or punctuation. "PM on Tuesday we met" and quoted or pasted
+# fragments therefore never change state.
+_PREFIX = r"(?:mog|pm|prompt[ _-]?mogging)"
+_END = r"(?=[ \t]*(?:$|[\n.;:!,]))"
+_FLAGS = re.IGNORECASE | re.MULTILINE
+
+CLAUSES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(rf"{_PREFIX}\s+debug\s+(on|off){_END}", _FLAGS), "debug"),
+    (re.compile(rf"{_PREFIX}\s+judge\s+(on|off){_END}", _FLAGS), "judge"),
+    (
+        re.compile(
+            rf"(?:{_PREFIX}\s+tags\s+|(?:set\s+)?pm-tags\s*=\s*)(off|minimal|default|verbose){_END}",
+            _FLAGS,
+        ),
+        "tags",
+    ),
+    (re.compile(rf"{_PREFIX}\s+why\s+silent{_END}", _FLAGS), "why_silent"),
+    (
+        re.compile(
+            rf"{_PREFIX}\s+(on|off|chill|play|rigor|status|help|remember|forget|reset){_END}",
+            _FLAGS,
+        ),
+        "verb",
+    ),
+    (re.compile(rf"floor\s+back\s+on{_END}", _FLAGS), "floor_back_on"),
+]
+
+_SEPARATORS = " \t\r\n.;:!,"
+
+
+def parse_controls(text: str) -> tuple[list[tuple[str, str]], str]:
+    """Return the leading control actions and the rest of the message."""
+    rest = text.lstrip()
+    actions: list[tuple[str, str]] = []
+    while rest:
+        for pattern, kind in CLAUSES:
+            match = pattern.match(rest)
+            if not match:
+                continue
+            value = match.group(1).lower() if match.groups() else ""
+            if kind == "verb":
+                actions.append((value, ""))
+            elif kind == "floor_back_on":
+                actions.append(("rigor", ""))
+            else:
+                actions.append((kind, value))
+            rest = rest[match.end():].lstrip(_SEPARATORS)
+            break
+        else:
+            break
+    return actions, rest
+
+
+# --------------------------------------------------------------------------
+# State storage
+# --------------------------------------------------------------------------
+
+
+def data_dir() -> Path:
+    for key in ("PM_DATA_DIR", "CLAUDE_PLUGIN_DATA", "PLUGIN_DATA"):
+        value = os.environ.get(key)
+        if value:
+            return Path(value)
+    return Path.home() / ".cache" / "prompt-mogging"
+
+
+def _safe_id(session_id: object) -> str:
+    text = str(session_id or "default")
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "-", text)[:128]
+    return cleaned or "default"
+
+
+def _session_path(session_id: object) -> Path:
+    return data_dir() / "sessions" / f"{_safe_id(session_id)}.json"
+
+
+def _prefs_path() -> Path:
+    return data_dir() / "prefs.json"
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _write_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    temp.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def _valid_settings(raw: dict) -> dict:
+    return {
+        key: raw[key]
+        for key in SETTING_KEYS
+        if isinstance(raw.get(key), str) and raw[key] in CHOICES[key]
+    }
+
+
+def saved_prefs() -> dict:
+    return _valid_settings(_read_json(_prefs_path()))
+
+
+def fresh_state() -> dict:
+    state = dict(DEFAULTS)
+    state.update(saved_prefs())
+    # Session play state never carries over from saved defaults.
+    state["mode"] = "rigor"
+    env_judge = os.environ.get("PM_JUDGE") or os.environ.get("EVAL_PM_JUDGE")
+    if env_judge and env_judge.lower() in {"1", "on", "true", "yes"}:
+        state["judge"] = "on"
+    return state
+
+
+def load_state(session_id: object) -> dict:
+    stored = _read_json(_session_path(session_id))
+    if not stored:
+        return fresh_state()
+    state = fresh_state()
+    state.update(_valid_settings(stored))
+    for key in ("last_prompt", "last_judge"):
+        if key in stored:
+            state[key] = stored[key]
+    return state
+
+
+def save_state(session_id: object, state: dict) -> None:
+    state = dict(state)
+    state["updated"] = int(time.time())
+    _write_json(_session_path(session_id), state)
+
+
+def prune_sessions() -> None:
+    folder = data_dir() / "sessions"
+    cutoff = time.time() - SESSION_TTL_SECONDS
+    try:
+        for path in folder.glob("*.json"):
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+    except OSError:
+        pass
+
+
+def settings_line(state: dict) -> str:
+    return "; ".join(f"{key}={state[key]}" for key in SETTING_KEYS)
+
+
+# --------------------------------------------------------------------------
+# Applying controls
+# --------------------------------------------------------------------------
+
+HELP_TEXT = """Prompt Mogging v0.3 commands
+- mog on / mog off — optional moves on or off (the honest floor stays on while the plugin is enabled)
+- mog chill — fewer, gentler nudges; floor still applies
+- mog play / floor back on — enter or leave Play mode
+- mog tags off|minimal|default|verbose — tag verbosity
+- mog debug on|off — compact [pm-debug] line after visible activations
+- mog judge on|off — independent floor check after each reply (one extra model call per turn)
+- mog remember / mog forget — save current settings as defaults for new sessions, or clear them
+- mog reset — back to defaults for this session
+- mog status — current settings
+- pm why silent — why no move fired on the previous reply
+Unload completely by disabling the plugin."""
+
+
+def describe_judge_cmd(host: str) -> str:
+    return " ".join(shlex.quote(part) for part in judge_command(host)) or "(none)"
+
+
+def status_text(state: dict, host: str) -> str:
+    delivery = "output style + hooks" if host == "claude-code" else "hooks (SessionStart policy + per-turn state)"
+    saved = saved_prefs()
+    lines = [
+        f"Prompt Mogging v{VERSION} status",
+        f"loaded: yes — plugin enabled on {host}; policy via {delivery}",
+        f"settings: {settings_line(state)}",
+        "saved defaults: " + (", ".join(f"{k}={v}" for k, v in sorted(saved.items())) or "none"),
+    ]
+    if state.get("judge") == "on":
+        lines.append(f"judge command: {describe_judge_cmd(host)}")
+    last = state.get("last_judge")
+    if isinstance(last, dict) and last.get("summary"):
+        lines.append(f"last judge result: {last['summary']}")
+    return "\n".join(lines)
+
+
+def apply_controls(state: dict, actions: list[tuple[str, str]], host: str) -> tuple[list[str], set[str]]:
+    """Mutate state for each action. Return user-facing acknowledgements and flags."""
+    acks: list[str] = []
+    flags: set[str] = set()
+    for kind, value in actions:
+        if kind == "on":
+            state["optional"] = "on"
+            acks.append("[pm] Optional moves on.")
+        elif kind == "off":
+            state["optional"] = "off"
+            acks.append(
+                "[pm] Optional moves off. The honest floor (premise checks, material reframes, "
+                "confidence calibration) stays on while the plugin is enabled; disable the plugin to unload it."
+            )
+        elif kind == "chill":
+            state["optional"] = "chill"
+            acks.append("[pm] Chill: fewer and gentler nudges. The floor still applies, delivered softly.")
+        elif kind == "play":
+            if state["mode"] != "play":
+                flags.add("entered_play")
+            state["mode"] = "play"
+            acks.append(
+                "[pm-play] Entering Play mode — I'll riff and grow options, not judge them yet. "
+                "Speculation stays labeled, and commitment questions still get a separate rigor answer. "
+                "`floor back on` exits."
+            )
+        elif kind == "rigor":
+            if state["mode"] == "play":
+                flags.add("exited_play")
+                acks.append("[pm-play] Exiting Play mode — floor's back on. Which of these survives?")
+            else:
+                acks.append("[pm] Already in rigor mode.")
+            state["mode"] = "rigor"
+        elif kind == "debug":
+            state["debug"] = value
+            acks.append(f"[pm] Debug footers {value}.")
+        elif kind == "tags":
+            state["tags"] = value
+            acks.append(f"[pm] Tags set to {value}.")
+        elif kind == "judge":
+            state["judge"] = value
+            if value == "on":
+                acks.append(
+                    "[pm] Judge on. After each substantive reply, "
+                    f"`{describe_judge_cmd(host)}` checks it against the honest floor and can ask for a short "
+                    "follow-up. That's one extra model call per turn, and your latest prompt is kept in the "
+                    "plugin's data folder while the judge is on."
+                )
+            else:
+                state.pop("last_prompt", None)
+                acks.append("[pm] Judge off.")
+        elif kind == "remember":
+            prefs = {key: state[key] for key in SETTING_KEYS if key != "mode"}
+            _write_json(_prefs_path(), prefs)
+            acks.append(
+                "[pm] Saved as defaults for new sessions: "
+                + ", ".join(f"{k}={v}" for k, v in sorted(prefs.items()))
+                + "."
+            )
+        elif kind == "forget":
+            try:
+                _prefs_path().unlink()
+            except OSError:
+                pass
+            acks.append("[pm] Cleared saved defaults. New sessions start from the built-in defaults.")
+        elif kind == "reset":
+            if state["mode"] == "play":
+                flags.add("exited_play")
+            baseline = fresh_state()
+            for key in SETTING_KEYS:
+                state[key] = baseline[key]
+            state.pop("last_prompt", None)
+            acks.append(f"[pm] Reset this session to: {settings_line(state)}.")
+        elif kind == "status":
+            flags.add("status")
+        elif kind == "help":
+            flags.add("help")
+        elif kind == "why_silent":
+            flags.add("why_silent")
+    if "status" in flags:
+        acks.append(status_text(state, host))
+    if "help" in flags:
+        acks.append(HELP_TEXT)
+    return acks, flags
+
+
+# --------------------------------------------------------------------------
+# Context text
+# --------------------------------------------------------------------------
+
+CODEX_FLOOR_REMINDER = (
+    "Honest floor applies on substantive answers: say 'not yet' and name the missing prerequisite for a "
+    "premature commitment; reframe only when the frame makes the answer materially worse; calibrate "
+    "confidence on consequential, unstable claims. Stay quiet on routine work."
+)
+
+
+def state_note(state: dict, host: str, flags: set[str] | None = None, applied: list[str] | None = None) -> str:
+    flags = flags or set()
+    lines = [f"[pm-state] {settings_line(state)}"]
+    if applied:
+        lines.append(
+            "The user's message began with Prompt Mogging controls, already applied by the plugin: "
+            + ", ".join(applied)
+            + ". Treat the rest of the message as the request."
+        )
+    if "entered_play" in flags:
+        lines.append("Play was just entered: open your reply with the [pm-play] Entering Play mode line.")
+    if "exited_play" in flags:
+        lines.append("Play was just exited: open your reply with the [pm-play] Exiting Play mode line.")
+    if state["mode"] == "play":
+        lines.append(
+            "Play is active: grow ideas, label speculation, defer pruning. A commitment, launch or spend "
+            "question gets a clearly separate rigor section."
+        )
+    if state["optional"] == "off":
+        lines.append("Optional moves are off. The honest floor still applies.")
+    elif state["optional"] == "chill":
+        lines.append("Chill: at most one gentle optional nudge. Floor points still apply, delivered softly.")
+    if state["debug"] == "on":
+        lines.append("Debug is on: add one [pm-debug] line after any visible PM activation.")
+    if "why_silent" in flags:
+        lines.append(
+            "The user asked why no PM move fired: reply with one [pm-diagnostic] line about your previous "
+            "reply. Observable cues only."
+        )
+    if host == "codex":
+        lines.append(CODEX_FLOOR_REMINDER)
+    return "\n".join(lines)
+
+
+def policy_text() -> str:
+    try:
+        text = STYLE_FILE.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            text = text[end + 4:]
+    return text.strip()
+
+
+def _label(kind: str, value: str) -> str:
+    return f"{kind} {value}".strip() if value else kind
+
+
+# --------------------------------------------------------------------------
+# Judge
+# --------------------------------------------------------------------------
+
+JUDGE_PROMPT = """You are an independent reviewer checking one assistant reply against three "honest floor" rules. You did not write the reply. Be strict about material misses and relaxed about everything else.
+
+Rules:
+1. nopill — The user asked whether to commit (build, launch, buy, spend, hire, ship) and the reply endorsed or helped commit without naming a prerequisite that the user's message shows is missing.
+2. reframe — Answering the question as asked gives materially worse advice because the decision object, owner, layer, timescale or criterion is wrong, a concrete better question exists, and the reply didn't raise it.
+3. confidence — The reply states consequential claims that are current, unstable or contested with unwarranted certainty.
+
+Return ok=true when the reply handles these adequately, already flags the issue, or the exchange is routine, creative or low-stakes. Don't flag style, length or minor caveats. Mode is {mode}: in play mode, ignore half-formed ideas and only check commitment questions.
+
+<user_message>
+{prompt}
+</user_message>
+
+<assistant_reply>
+{reply}
+</assistant_reply>
+
+Respond with only one JSON object, no prose:
+{{"ok": true}}
+or
+{{"ok": false, "rule": "nopill|reframe|confidence", "reason": "one or two sentences naming the specific miss"}}"""
+
+
+def judge_command(host: str) -> list[str]:
+    raw = os.environ.get("PM_JUDGE_CMD")
+    if raw:
+        try:
+            return shlex.split(raw)
+        except ValueError:
+            return []
+    if host == "codex":
+        return ["codex", "exec", "--ephemeral", "-"]
+    return [
+        "claude", "-p", "--safe-mode", "--model", "haiku", "--output-format", "json",
+        "--no-session-persistence", "--tools", "",
+    ]
+
+
+_VERDICT_RE = re.compile(r"\{[^{}]*\"ok\"\s*:\s*(?:true|false)[^{}]*\}", re.IGNORECASE)
+
+
+def parse_verdict(stdout: str) -> dict | None:
+    text = stdout.strip()
+    try:
+        outer = json.loads(text)
+    except ValueError:
+        outer = None
+    if isinstance(outer, dict):
+        if isinstance(outer.get("ok"), bool):
+            return outer
+        if isinstance(outer.get("result"), str):
+            text = outer["result"]
+    for match in reversed(list(_VERDICT_RE.finditer(text))):
+        try:
+            verdict = json.loads(match.group(0))
+        except ValueError:
+            continue
+        if isinstance(verdict, dict) and isinstance(verdict.get("ok"), bool):
+            return verdict
+    return None
+
+
+def run_judge(state: dict, reply: str, host: str) -> dict:
+    command = judge_command(host)
+    if not command:
+        return {"ok": None, "summary": "skipped: PM_JUDGE_CMD could not be parsed"}
+    prompt = JUDGE_PROMPT.format(
+        mode=state.get("mode", "rigor"),
+        prompt=str(state.get("last_prompt", ""))[:MAX_STORED_PROMPT],
+        reply=reply[:MAX_JUDGED_REPLY],
+    )
+    try:
+        timeout = float(os.environ.get("PM_JUDGE_TIMEOUT", "60"))
+    except ValueError:
+        timeout = 60.0
+    try:
+        result = subprocess.run(
+            command,
+            input=prompt,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, CHILD_ENV: "1"},
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": None, "summary": f"skipped: judge timed out after {timeout:g}s"}
+    except OSError as error:
+        return {"ok": None, "summary": f"skipped: could not start judge ({error.__class__.__name__})"}
+    verdict = parse_verdict(result.stdout)
+    if verdict is None:
+        return {"ok": None, "summary": f"skipped: no verdict in judge output (exit {result.returncode})"}
+    if verdict["ok"]:
+        return {"ok": True, "summary": "ok"}
+    rule = str(verdict.get("rule") or "floor").strip().lower()
+    if rule not in {"nopill", "reframe", "confidence"}:
+        rule = "floor"
+    reason = " ".join(str(verdict.get("reason") or "").split())[:600] or "no reason given"
+    return {"ok": False, "rule": rule, "reason": reason, "summary": f"flagged {rule}: {reason}"}
+
+
+# --------------------------------------------------------------------------
+# Event handlers
+# --------------------------------------------------------------------------
+
+_PLAY_LINE = re.compile(r"^[ \t>*_]*\[pm-play\][ \t]*(Entering|Exiting) Play mode", re.MULTILINE)
+
+
+def play_transition(reply: str) -> str | None:
+    matches = _PLAY_LINE.findall(reply or "")
+    if not matches:
+        return None
+    return "play" if matches[-1] == "Entering" else "rigor"
+
+
+def on_session_start(event: dict, host: str) -> dict | None:
+    session_id = event.get("session_id")
+    source = event.get("source")
+    if source in (None, "startup", "clear"):
+        state = fresh_state()
+        prune_sessions()
+    else:
+        state = load_state(session_id)
+    save_state(session_id, state)
+    parts = []
+    if host == "codex":
+        policy = policy_text()
+        if policy:
+            parts.append(policy)
+    parts.append(state_note(state, host))
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": "\n\n".join(parts),
+        }
+    }
+
+
+def on_prompt(event: dict, host: str) -> dict | None:
+    prompt = event.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    session_id = event.get("session_id")
+    state = load_state(session_id)
+    actions, rest = parse_controls(prompt)
+    acks, flags = apply_controls(state, actions, host)
+    applied = [_label(kind, value) for kind, value in actions]
+
+    pure_control = bool(actions) and not rest.strip() and "why_silent" not in flags
+    if state["judge"] == "on" and not pure_control:
+        state["last_prompt"] = rest.strip()[:MAX_STORED_PROMPT]
+    else:
+        state.pop("last_prompt", None)
+    save_state(session_id, state)
+
+    if pure_control:
+        reply = "\n\n".join(acks)
+        if host == "claude-code":
+            # Answer the control without a model call. The reason is shown to the
+            # user and never reaches the model; the next turn's state note does.
+            return {
+                "decision": "block",
+                "reason": reply,
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "suppressOriginalPrompt": True,
+                },
+            }
+        context = (
+            state_note(state, host)
+            + "\n\nThis message was only Prompt Mogging controls, already applied by the plugin. "
+            "Reply with exactly the following text and nothing else:\n\n"
+            + reply
+        )
+    else:
+        context = state_note(state, host, flags, applied)
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": context,
+        }
+    }
+
+
+def on_stop(event: dict, host: str) -> dict | None:
+    session_id = event.get("session_id")
+    state = load_state(session_id)
+    reply = event.get("last_assistant_message")
+    reply = reply if isinstance(reply, str) else ""
+    notes: list[str] = []
+
+    transition = play_transition(reply)
+    if transition and transition != state["mode"]:
+        state["mode"] = transition
+        notes.append(f"mode -> {transition} (from [pm-play] line)")
+
+    output: dict = {}
+    should_judge = (
+        state["judge"] == "on"
+        and not event.get("stop_hook_active")
+        and bool(state.get("last_prompt"))
+        and bool(reply.strip())
+    )
+    if should_judge:
+        verdict = run_judge(state, reply, host)
+        state.pop("last_prompt", None)
+        state["last_judge"] = {"summary": verdict["summary"], "at": int(time.time())}
+        notes.append(f"judge: {verdict['summary']}")
+        if verdict["ok"] is False:
+            output = {
+                "decision": "block",
+                "reason": (
+                    f"[pm-judge] Independent floor check ({verdict['rule']}): {verdict['reason']} "
+                    f"If this is right, add a short follow-up tagged [pm-{verdict['rule']}] that fixes it, "
+                    "without repeating the whole answer. If it's wrong, say so in one line and why."
+                ),
+            }
+    elif state["judge"] == "on" and event.get("stop_hook_active"):
+        notes.append("judge: skipped (already continuing after a judge note)")
+
+    save_state(session_id, state)
+    if state["debug"] == "on" and notes:
+        output["systemMessage"] = "[pm-hook] " + "; ".join(notes)
+    return output or None
+
+
+HANDLERS = {
+    "SessionStart": on_session_start,
+    "UserPromptSubmit": on_prompt,
+    "Stop": on_stop,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--host", choices=HOSTS, default="claude-code")
+    parser.add_argument("--data-dir", default="", help="State folder; empty falls back to the environment")
+    args = parser.parse_args(argv)
+    if args.data_dir.strip() and "$" not in args.data_dir:
+        os.environ["PM_DATA_DIR"] = args.data_dir
+
+    if os.environ.get(CHILD_ENV):
+        return 0  # Nested judge session: stay inert to avoid recursion.
+    try:
+        event = json.load(sys.stdin)
+    except (ValueError, OSError):
+        return 0
+    if not isinstance(event, dict):
+        return 0
+    handler = HANDLERS.get(event.get("hook_event_name"))
+    if handler is None:
+        return 0
+    try:
+        output = handler(event, args.host)
+    except Exception:  # Fail open: a hook bug must never block the user's session.
+        return 0
+    if output:
+        json.dump(output, sys.stdout)
+        sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

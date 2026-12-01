@@ -79,6 +79,20 @@ On routine tasks, optional PM moves should stay silent. Floor-tier rules still e
 
 ---
 
+## v0.3 plugin prototype
+
+An unreleased v0.3 prototype packages Prompt Mogging as a Claude Code and Codex plugin. It has these parts:
+
+- a forced output style that carries the policy in the system prompt,
+- hooks that parse `mog …` controls and keep per-session state,
+- an opt-in judge that checks each reply with a separate model,
+- a `floor-finder` subagent,
+- an eval suite that measures each case with and without the plugin.
+
+The v0.2.3 files below are unchanged. See [plugins/prompt-mogging/README.md](plugins/prompt-mogging/README.md) for install steps and for what has and hasn't been tested.
+
+---
+
 ## Automatic interception in local Codex and Claude Code
 
 A native `UserPromptSubmit` hook lets Prompt Mogging consider ordinary prompts

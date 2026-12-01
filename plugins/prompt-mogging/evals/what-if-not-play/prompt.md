@@ -1,0 +1,8 @@
+---
+description: "AT10 ordinary what-if stays a normal question"
+tags: [play]
+max_turns: 4
+timeout_seconds: 240
+---
+
+What if we used Postgres instead of MongoDB for our event store? We append about 2,000 events a second and replay streams by aggregate id.
