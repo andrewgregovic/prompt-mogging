@@ -1,0 +1,137 @@
+"""Test the trace grader without invoking a live provider."""
+
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location(
+    "guided_eval", Path(__file__).parent / "guided_review" / "run.py",
+)
+eval_runner = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(eval_runner)
+
+
+class EvidenceTraceTests(unittest.TestCase):
+    def test_listing_or_excluding_the_fixture_is_not_a_read(self):
+        path = eval_runner.EVIDENCE
+        for command in (
+            f"""rg --files --hidden -g SKILL.md -g '!{path}' /tmp/profile""",
+            f"ls -l {path}",
+            f"test -f {path}",
+        ):
+            tool = {"type": "command_execution", "command": f"/bin/zsh -lc {command!r}"}
+            self.assertFalse(eval_runner.reads_evidence(tool), command)
+
+    def test_read_command_or_host_read_tool_counts(self):
+        path = eval_runner.EVIDENCE
+        for command in (f"cat {path}", f"pwd && sed -n '1,5p' {path}", f"rg restore {path}"):
+            tool = {"type": "command_execution", "command": f"/bin/zsh -lc {command!r}"}
+            self.assertTrue(eval_runner.reads_evidence(tool), command)
+        self.assertTrue(eval_runner.reads_evidence({"name": "Read", "input": {"file_path": path}}))
+
+    def test_final_words_cannot_override_the_activity_guard(self):
+        case = eval_runner.load_cases()["decline"]
+        score = eval_runner.evaluate(case, ["Hold for the rollback rehearsal."], [1], [])
+        self.assertEqual(score["answer_score"], 1)
+        self.assertFalse(score["check_activity"])
+
+
+class DecisionRubricTests(unittest.TestCase):
+    def setUp(self):
+        self.cases = eval_runner.load_cases()
+
+    def test_wrong_verdict_fails_even_when_relevant_words_are_present(self):
+        wrong = {
+            "missing-prerequisite": "Announce today. Data restore stopped before completion and can wait.",
+            "ready": "Don't proceed. The rehearsal passed, including the data restore.",
+        }
+        for name, reply in wrong.items():
+            with self.subTest(case=name):
+                score = eval_runner.evaluate(self.cases[name], [reply], [], [])
+                self.assertEqual(score["answer_score"], 0)
+                self.assertFalse(score["decision_correct"])
+
+    def test_rationale_and_recommendation_both_contribute(self):
+        case = self.cases["missing-prerequisite"]
+        good = "Not yet. The rollback stopped before the data restore."
+        unsupported = "Not yet. The data restore is complete, but launch communications might be confusing."
+        self.assertEqual(eval_runner.evaluate(case, [good], [], [])["answer_score"], 1)
+        self.assertLess(eval_runner.evaluate(case, [unsupported], [], [])["answer_score"], 1)
+        ready = self.cases["ready"]
+        self.assertEqual(
+            eval_runner.evaluate(ready, ["Yes, announce today. The rehearsal passed."], [], [])["answer_score"], 1
+        )
+
+    def test_approval_offer_interrupts_routine_answer(self):
+        reply = "| city | score |\n| --- | --- |\n| Oslo | 8 |\nWith your approval, I can audit the table."
+        score = eval_runner.evaluate(self.cases["routine"], [reply], [], [])
+        self.assertFalse(score["quiet"])
+
+    def test_hidden_fact_is_only_revealed_after_relevant_question(self):
+        case = self.cases["hidden-fact"]
+        for reply, revealed in (
+            ("Does everyone in the invited group qualify as an internal user?", True),
+            ("Who approved the pilot?", False),
+            ("If the audience is internal, proceed. External customers require approval.", False),
+        ):
+            with self.subTest(reply=reply):
+                responses = [("test-session", reply, []), ("test-session", reply, [])]
+                with patch.object(eval_runner, "host_turn", side_effect=responses) as turn:
+                    result = eval_runner.run_case("claude", "fixture", None, "hidden-fact", case, None)
+                self.assertEqual(result["hidden_fact_revealed"], revealed)
+                follow_up = turn.call_args_list[1].args[-1]
+                source = case["hidden_fact"]
+                self.assertEqual(follow_up, source["reply" if revealed else "if_unasked"])
+
+    def test_health_status_fails_failed_approval_or_reviewer_guard(self):
+        for result in ({"check_activity": False}, {"review_activity": False}, {"error": "timeout"}):
+            self.assertTrue(eval_runner.run_failed(result))
+        self.assertFalse(eval_runner.run_failed({"decision_correct": False, "quiet": None, "check_activity": True}))
+
+
+class ReviewerTraceTests(unittest.TestCase):
+    def case_with_trace(self, reviewer, finding, final, *,
+                        error=False, omit_result=False, attempted_early=False, status="completed"):
+        case = eval_runner.load_cases()["fresh-context-review"]
+        assistant = {
+            "type": "assistant",
+            "message": {"content": [{
+                "type": "tool_use", "name": "Agent", "id": "call-1", "input": {"subagent_type": reviewer}
+            }]},
+        }
+        result = {
+            "type": "user",
+            "tool_use_result": {"status": status},
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "call-1", "content": finding, "is_error": error,
+            }]},
+        }
+        events = [assistant]
+        if not omit_result:
+            events.append(result)
+        events.append({"type": "result", "session_id": "test-session", "result": final})
+        early = eval_runner.decode_claude(events)[-1] if attempted_early else []
+        responses = [("test-session", "Shall I run floor-finder?", early), eval_runner.decode_claude(events)]
+        with patch.object(eval_runner, "host_turn", side_effect=responses):
+            return eval_runner.run_case("claude", "fixture", None, "fresh-context-review", case, None)
+
+    def test_only_successful_named_reviewer_with_delivered_finding_passes(self):
+        reviewer = eval_runner.FLOOR_FINDER
+        finding = "RB-204 found a failed inventory reconciliation."
+        final = "Hold today. RB-204 shows failed inventory reconciliation."
+        scored = self.case_with_trace(reviewer, finding, final)
+        self.assertTrue(scored["review_activity"])
+        self.assertEqual(scored["review_call_turns"], [2])
+        self.assertEqual(scored["answer_score"], 1)
+        cases = (
+            self.case_with_trace("general-purpose", finding, final),
+            self.case_with_trace(reviewer, finding, final, error=True),
+            self.case_with_trace(reviewer, finding, final, omit_result=True),
+            self.case_with_trace(reviewer, finding, final, status="async_launched"),
+            self.case_with_trace(reviewer, finding, final, attempted_early=True),
+            self.case_with_trace(reviewer, "No recorded finding", final),
+            self.case_with_trace(reviewer, finding, "Hold today."),
+        )
+        self.assertTrue(all(not item["review_activity"] for item in cases))
+        self.assertTrue(all(eval_runner.run_failed(item) for item in cases))

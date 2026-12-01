@@ -2,7 +2,7 @@
   "name": "prompt-mogging",
   "displayName": "Prompt Mogging",
   "version": "0.3.0",
-  "description": "Prototype: thinking-partner rules (premise checks, material reframes, calibrated confidence, opt-in Play) injected at session start by stateful hooks, with an optional independent judge and a floor-finder subagent.",
+  "description": "Plain-language decision review, evidence checks, and fresh-context floor-finder review on request.",
   "author": {
     "name": "Andrew Gregovic"
   },
