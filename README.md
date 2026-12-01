@@ -14,11 +14,11 @@ v0.3 moves Prompt Mogging into the places current hosts give it, and turns the p
 | Escalate-UP Generator proposes "another bot as floor-finder" | A **`floor-finder` subagent** (Claude Code) with its own context, offered through `[pm-up-gen]` and started only when the user says yes. | Independent context, not the main thread arguing with itself. |
 | `ACCEPTANCE_TESTS.md` run by hand | Deterministic behaviour → **unit tests** (`tests/test_pm_plugin_hook.py`). Model behaviour → **`claude plugin eval`** cases with a built-in no-plugin baseline (`evals/`). | Separates "does the plugin do anything" from "does the code work". |
 
-`SKILL.md` v0.2.3 remains the design spec. Deliberate deviations are listed under [Spec deviations](#spec-deviations).
+`SKILL.md` v0.2.3 remains the design spec, and `ACCEPTANCE_TESTS.md` is what the evals map to. Deliberate deviations are listed under [Spec deviations](#spec-deviations). The rest of v0.2.3 (the dispatcher stub, the `UserPromptSubmit` adapters and their hook, the agent-skill build, release scripts and notes) is retired to `archived/v0.2.3/`, where nothing is loaded or tested.
 
 ## Install
 
-Before you enable the plugin, remove the v0.2.3 `UserPromptSubmit` adapter hook (if you installed it). Otherwise the policy is injected twice.
+Before you enable the plugin, remove the v0.2.3 `UserPromptSubmit` adapter hook if you installed it (see `archived/v0.2.3/adapters/`). Otherwise the policy is injected twice.
 
 **Claude Code** (try it for one session from a checkout):
 

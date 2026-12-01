@@ -1,6 +1,12 @@
-# Prompt Mogging — CHANGELOG v0.2.3
+# Prompt Mogging — CHANGELOG
 
 ## v0.3.0 — Plugin prototype (unreleased)
+
+### v0.2.3 components retired
+
+- Moved to `archived/v0.2.3/`, keeping their original paths: `DISPATCHER_STUB.md`, `BUILD_MANIFEST.md`, `PATCH_NOTES.md`, `TUTORIAL.md`, `CLAUDE_REVIEW_PROMPT_v0_2_3.md`, `adapters/`, `deprecated/`, `dist/`, the four v0.2.3 scripts (`build_agent_skill.py`, `build_release.py`, `prompt_mogging_hook.py`, `validate_release.py`) and `tests/test_prompt_mogging_hook.py`.
+- `SKILL.md` (the design spec) and `ACCEPTANCE_TESTS.md` (what the evals map to) stay at the root.
+- CI no longer runs `validate_release.py`, which checked v0.2.3 release artifacts. It still runs the unit tests, now only the v0.3 hook tests.
 
 **Status:** prototype on branch `v0.3-plugin-prototype`. It isn't yet a release, and v0.2.3 stays canonical.
 
