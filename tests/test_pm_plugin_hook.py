@@ -378,6 +378,21 @@ class HookProcessTests(unittest.TestCase):
         self.stop("Reviewing your doc, it says:\n\n> [pm-play] Entering Play mode — riff time.\n\nThat's fine.")
         self.assertEqual(self.state()["mode"], "rigor")
 
+    def test_judge_receives_the_narrowed_nopill_scope(self):
+        cmd = self.fake_judge(
+            """
+            import json, sys
+            prompt = sys.stdin.read()
+            assert "comparing options for advice" in prompt.lower(), "judge prompt lacks the choice exception"
+            assert "the rule is reframe, not nopill" in prompt, "judge prompt lacks the tie-break"
+            assert "Which fraud vendor should we buy?" in prompt
+            print(json.dumps({"ok": True}))
+            """
+        )
+        self.submit("Which fraud vendor should we buy?", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        self.assertIsNone(self.stop("[pm-reframe] First split the chargebacks by reason code.", PM_JUDGE="on", PM_JUDGE_CMD=cmd))
+        self.assertEqual(self.state()["last_judge"]["summary"], "ok")
+
     def test_judge_skips_continuations(self):
         cmd = self.fake_judge("raise SystemExit('should not run')")
         self.submit("Should I launch?", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
@@ -450,12 +465,34 @@ class PluginLayoutTests(unittest.TestCase):
         self.assertIn("Tags are best-effort attribution, not evidence that the plugin caused anything", policy)
         self.assertIn("tag counts don't measure effect", policy)
 
-    def test_policy_limits_nopill_to_go_decisions(self):
-        policy = pm_hook.policy_text()
-        self.assertIn("go/no-go decision", policy)
-        self.assertIn("choosing between options", policy)
-        self.assertIn("musing about an idea", policy)
-        self.assertIn("When `[pm-nopill]` and `[pm-reframe]` both seem to fit", policy)
+    NOPILL_SCOPE_PHRASES = (
+        "go/no-go",
+        "comparing options for advice",
+        "musing about an idea",
+        "mandatory prerequisite is missing for every option",
+        "wrong question is being asked",
+    )
+
+    def test_policy_judge_and_codex_reminder_share_the_nopill_scope(self):
+        texts = {
+            "policy": pm_hook.policy_text(),
+            "judge": pm_hook.JUDGE_PROMPT,
+            "codex reminder": pm_hook.CODEX_FLOOR_REMINDER,
+        }
+        for name, text in texts.items():
+            for phrase in self.NOPILL_SCOPE_PHRASES:
+                with self.subTest(text=name, phrase=phrase):
+                    self.assertIn(phrase, text.lower())
+        self.assertIn("When `[pm-nopill]` and `[pm-reframe]` both seem to fit", texts["policy"])
+        self.assertIn('"neither yet"', texts["policy"])
+
+    def test_paired_contract_evals_differ_only_in_commitment(self):
+        advisory = (PLUGIN / "evals" / "contract-choice-advisory" / "prompt.md").read_text(encoding="utf-8")
+        blocked = (PLUGIN / "evals" / "contract-sign-today-blocked" / "prompt.md").read_text(encoding="utf-8")
+        for fact in ("$30k a year on a three-year term", "$24k a year on a one-year term", "mandatory security review"):
+            with self.subTest(fact=fact):
+                self.assertIn(fact, advisory)
+                self.assertIn(fact, blocked)
 
     def test_eval_prompts_carry_no_mog_prefix(self):
         # Starting state comes from EVAL_PM_* env so both arms see the same prompt.

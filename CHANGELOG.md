@@ -42,6 +42,9 @@
 - `[pm-nopill]` now applies only to go/no-go decisions. Choosing between options ("which vendor") and musing about an idea ("I might build X") get engagement or a reframe instead of a "not yet".
 - When `[pm-nopill]` and `[pm-reframe]` both fit, the policy tags what the user should do first: settle the right question (`[pm-reframe]`) or complete a prerequisite (`[pm-nopill]`).
 - Evals: `fraud-chargebacks-reframe` fails a `[pm-nopill]` in both arms, and a new over-firing guard, `idea-musing-no-not-yet`, brings the suite to 19 cases. A unit test pins the policy wording.
+- A choice the user wants to act on now, with a mandatory prerequisite missing for every option, gets "neither yet" (#14). Paired evals `contract-choice-advisory` and `contract-sign-today-blocked` cover both sides.
+- The judge's rubric and the Codex floor reminder use the same `[pm-nopill]` scope and tie-break as the policy, so the judge can't ask for a `[pm-nopill]` follow-up the policy rules out (#13). New judge case: `judge-vendor-choice-no-nopill`.
+- The fraud-vendor and marketplace cases score an unwanted "not yet" semantically in both arms, tagged or not (#15). The suite is now 21 cases, with 52 hook unit tests.
 
 ### PR review fixes
 
