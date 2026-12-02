@@ -1,6 +1,7 @@
 """Test control parsing, session state, Play behavior, and the optional judge."""
 
 import json
+import shlex
 import stat
 import os
 import subprocess
@@ -480,6 +481,58 @@ class HookProcessTests(unittest.TestCase):
                     self.assertIn("## Honest floor", text)
                     self.assertIn("[pm-state] mode=rigor", text)
                     self.assertNotIn("force-for-plugin", text)
+
+    def claude_startup_texts(self, session, source):
+        """Run every Claude Code SessionStart command in hooks.json, as the host would."""
+        config = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())
+        texts = []
+        for group in config["hooks"]["SessionStart"]:
+            for hook in group["hooks"]:
+                result = subprocess.run(
+                    [sys.executable, "-B", str(HOOK), *shlex.split(hook["command"])[2:]],
+                    input=json.dumps({"hook_event_name": "SessionStart", "session_id": session, "source": source}),
+                    capture_output=True, text=True, timeout=30, env=self.env,
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                texts.append(self.context(json.loads(result.stdout)))
+        return texts
+
+    def test_claude_startup_delivers_the_whole_policy_within_the_context_limit(self):
+        # Claude Code replaces longer hook text with a 2,000-character preview.
+        self.submit("mog outcome: " + "\U0001F680" * 400)
+        self.submit("mog play; mog chill; mog tags verbose; mog debug on; mog judge on")
+        policy = pm_hook.policy_text()
+        for session, source in (("new", "startup"), ("s1", "resume"), ("s1", "compact"), ("new", "clear")):
+            with self.subTest(session=session, source=source):
+                texts = self.claude_startup_texts(session, source)
+                for text in texts:
+                    self.assertLess(len(text.encode("utf-16-le")) // 2, pm_hook.CLAUDE_CONTEXT_LIMIT)
+                joined = "\n\n".join(texts)
+                for line in filter(None, policy.splitlines()):
+                    self.assertEqual(joined.splitlines().count(line), policy.splitlines().count(line), line[:80])
+                self.assertEqual(joined.count("[pm-state] mode="), 1)
+
+    def test_policy_rest_hook_leaves_session_state_alone(self):
+        self.submit("mog play")
+        before = (self.data / "sessions" / "s1.json").read_bytes()
+        for event, host, emits in (
+            ("SessionStart", "claude-code", True), ("SessionStart", "codex", False),
+            ("UserPromptSubmit", "claude-code", False),
+        ):
+            with self.subTest(event=event, host=host):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(HOOK), "--host", host, "--policy-rest"],
+                    input=json.dumps({"hook_event_name": event, "session_id": "s1", "source": "clear", "prompt": "mog off"}),
+                    capture_output=True, text=True, timeout=30, env=self.env,
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual("## Optional moves" in result.stdout, emits)
+                self.assertEqual(bool(result.stdout), emits)
+        self.assertEqual((self.data / "sessions" / "s1.json").read_bytes(), before)
+
+    def test_codex_startup_keeps_the_whole_policy_in_one_hook(self):
+        output = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"}, host="codex")
+        self.assertIn(pm_hook.policy_text(), self.context(output))
 
     def test_compact_keeps_state_and_clear_resets_it(self):
         self.submit("mog play")

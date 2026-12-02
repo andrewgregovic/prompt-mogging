@@ -8,6 +8,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\" --policy-rest",
+            "timeout": 10
           }
         ]
       }
