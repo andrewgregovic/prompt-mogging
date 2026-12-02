@@ -2,6 +2,10 @@
 
 Prompt Mogging helps you pressure-test consequential decisions and find the smallest check that could change the answer. Ask in plain language. For example, “Pressure-test this rollout before we announce the date.” If the assistant offers to check one claim or ask a reviewer, say “go ahead” and it runs that step in the same turn. Routine work stays quiet.
 
+Use Prompt Mogging if it helps you get better results from AI or practise habits you can use on your own. Whether those habits transfer to professional coding-agent work is still an open question. You can start without reading this guide.
+
+Organisations should offer Prompt Mogging on an opt-in basis and let each person decline, disable, or remove it without penalty. Keep employee assessment, access to AI, and applicable security and operational controls independent of plugin use. Avoid Required or managed force-enabled deployments that prevent individual opt-out. If your organisation's configuration prevents removal, ask an administrator to restore your opt-out.
+
 ## Install and try it
 
 Use Python 3.9 or later on `PATH`.
@@ -46,6 +50,8 @@ Ask “What are we missing before we commit?” or “Pressure-test this plan.�
 A confirmed outcome carries across turns. Say “Change our goal to reduce churn without discounting” to update it, or “Yes, that's our goal” to confirm an explicit outcome proposal. Approving a check with “go ahead” leaves the outcome as it was.
 
 The approved check runs in the same turn and reports evidence and any change in recommendation. Claude Code can also invoke the fresh-context `prompt-mogging:floor-finder` reviewer after you ask for it or accept an offer. It inherits the session model. The skill asks for a foreground review and reports it as pending if the host starts it in the background. Where a separate reviewer is unavailable, the skill can offer an in-session evidence check.
+
+Declining an optional offer relies on conversation context. If compaction loses that context, the assistant may offer it again.
 
 ## Optional settings
 
