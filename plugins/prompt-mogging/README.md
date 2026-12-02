@@ -1,7 +1,7 @@
 # Prompt Mogging plugin
 
-Ask for a decision review in plain language. Prompt Mogging pressure-tests consequential decisions, identifies the check most likely to change the advice, and runs that check after you approve. The plugin uses Python 3 for local hooks and stays quiet on routine work.
+Ask for a decision review in plain language. Prompt Mogging is designed to pressure-test consequential decisions, identify the check most likely to change the advice, and run an offered check only after you approve. It aims to stay out of the way on routine work.
 
-In Claude Code, install from the marketplace with `/plugin install prompt-mogging --marketplace andrewgregovic/prompt-mogging`.
+The plugin uses Python 3.9 or later for local hooks.
 
-See the [project guide](https://github.com/andrewgregovic/prompt-mogging#install-and-try-it) for setup on both hosts, settings, judge behavior, and evaluation.
+See the [project guide](https://github.com/andrewgregovic/prompt-mogging#install-and-try-it) for pinned installation on each host, testing status, settings, judge behavior, and evaluation.
