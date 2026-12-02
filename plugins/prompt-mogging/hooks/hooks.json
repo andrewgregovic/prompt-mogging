@@ -1,5 +1,5 @@
 {
-  "description": "Prompt Mogging v0.3 (Claude Code): session state, mog controls, Play tracking, opt-in judge",
+  "description": "Prompt Mogging (Claude Code): session settings, Play state, and the optional judge",
   "hooks": {
     "SessionStart": [
       {
