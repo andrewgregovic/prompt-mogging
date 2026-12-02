@@ -1,12 +1,13 @@
 {
   "name": "prompt-mogging",
   "version": "0.3.0",
-  "description": "Prototype: thinking-partner rules (premise checks, material reframes, calibrated confidence, opt-in Play) delivered through hooks, with an optional independent judge.",
+  "description": "Plain-language decision review, evidence checks, and quiet guidance for consequential work.",
   "hooks": "./hooks/codex-hooks.json",
   "interface": {
     "displayName": "Prompt Mogging",
     "shortDescription": "Premise checks, material reframes and calibrated confidence; quiet on routine work.",
     "developerName": "Andrew Gregovic",
     "category": "Productivity"
-  }
+  },
+  "skills": "./skills/"
 }

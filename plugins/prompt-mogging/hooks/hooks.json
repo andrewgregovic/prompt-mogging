@@ -33,6 +33,28 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "timeout": 1
+          }
+        ]
+      }
     ]
   }
 }

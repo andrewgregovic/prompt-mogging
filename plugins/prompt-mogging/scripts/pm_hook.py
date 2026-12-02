@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Prompt Mogging v0.3 hook for Claude Code and Codex plugins.
 
-One script handles three hook events:
+One script handles the main session hooks:
 
 - SessionStart: starts or restores per-session state and injects the policy
   text on both hosts. This is the only delivery path, so headless runs and
   evals get the policy the same way interactive sessions do.
 - UserPromptSubmit: parses leading `mog ...` controls into state, answers
   pure-control messages, and adds a short `[pm-state]` note to every turn.
-- Stop: tracks Play entry and exit from the reply's `[pm-play]` lines, records
-  the user's stated outcome from a `[pm-outcome]` line and, when the user
+- Stop: records the user's stated outcome from a `[pm-outcome]` line and, when the user
   turned the judge on, asks a separate model to check the reply against the
   honest floor.
+- Cleanup events: discard pending judge input when the host ends or interrupts work.
 
 State is plain JSON in the plugin's data directory, keyed by session id. The
 script uses only the standard library and fails open: any unexpected input or
@@ -21,7 +21,9 @@ error produces no output, so the host carries on normally.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -29,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 VERSION = "0.3.0"
@@ -74,7 +77,7 @@ _SP = r"[ \t]+"
 
 CLAUSES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(rf"{_PREFIX}{_SP}debug{_SP}(on|off){_END}", _FLAGS), "debug"),
-    (re.compile(rf"{_PREFIX}{_SP}judge{_SP}(on|off){_END}", _FLAGS), "judge"),
+    (re.compile(rf"{_PREFIX}{_SP}judge{_SP}(on|off|remember|forget){_END}", _FLAGS), "judge"),
     (
         re.compile(
             rf"(?:{_PREFIX}{_SP}tags{_SP}|(?:set{_SP})?pm-tags[ \t]*=[ \t]*)(off|minimal|default|verbose){_END}",
@@ -90,7 +93,14 @@ CLAUSES: list[tuple[re.Pattern[str], str]] = [
         ),
         "verb",
     ),
-    (re.compile(rf"floor{_SP}back{_SP}on{_END}", _FLAGS), "floor_back_on"),
+    (
+        re.compile(
+            rf"(?:enter{_SP}play{_SP}mode|switch{_SP}this{_SP}session{_SP}to{_SP}play(?:{_SP}mode)?){_END}",
+            _FLAGS,
+        ),
+        "enter_play",
+    ),
+    (re.compile(rf"(?:floor{_SP}back{_SP}on|(?:exit|leave){_SP}play{_SP}mode){_END}", _FLAGS), "floor_back_on"),
     (re.compile(rf"{_PREFIX}{_SP}outcome{_SP}clear{_END}", _FLAGS), "outcome_clear"),
     # Setting the outcome takes free text to the end of the line, so it needs the
     # unambiguous `mog` prefix and a colon: "PM outcome review" stays ordinary text.
@@ -120,6 +130,8 @@ def parse_controls(text: str) -> tuple[list[tuple[str, str]], str]:
             value = match.group(1).lower() if match.groups() else ""
             if kind == "verb":
                 actions.append((value, ""))
+            elif kind == "enter_play":
+                actions.append(("play", ""))
             elif kind == "floor_back_on":
                 actions.append(("rigor", ""))
             elif kind == "outcome_set":
@@ -153,11 +165,38 @@ def clean_outcome(text: object) -> str:
     return text
 
 
-def set_outcome(state: dict, text: str, source: str) -> bool:
+_NATURAL_OUTCOME = re.compile(
+    r"(?:(?:please )?(?:set|change|update|switch) (?:the|our|my|this) (?:goal|outcome|objective) to"
+    r"|(?:our|my|the) (?:goal|outcome|objective) is(?: now)?) (.+)",
+    re.IGNORECASE,
+)
+_OUTCOME_ASSENT = re.compile(
+    r"(?:(?:yes|correct|right)[, ]+)?(?:that(?:['’]s| is) (?:the|our|my) (?:goal|outcome|objective)"
+    r"|(?:use|save|keep) that as (?:the|our|my) (?:goal|outcome|objective))[.!]?",
+    re.IGNORECASE,
+)
+
+
+def user_outcome(prompt: str, proposal: str) -> str:
+    """Recognize an explicit goal statement or narrowly scoped assent."""
+    text = prompt.strip("\r\n")
+    if proposal and _OUTCOME_ASSENT.fullmatch(text):
+        return proposal
+    line = text.split("\n", 1)[0].removesuffix("\r")
+    match = _NATURAL_OUTCOME.fullmatch(line)
+    if not match:
+        return ""
+    goal = match.group(1).strip()
+    if "?" in goal or re.search(r"[.!]\s", goal):
+        return ""
+    return clean_outcome(goal.rstrip(".!"))
+
+
+def set_outcome(state: dict, text: str) -> bool:
     """Record a new outcome version. Return False if nothing changed."""
     current = state.get("outcome")
     current = current if isinstance(current, dict) else {}
-    if text == (current.get("text") or ""):
+    if text == (current.get("text") or "") and (not text or current.get("source") == "user"):
         return False
     try:
         version = int(current.get("version") or 0)
@@ -168,7 +207,7 @@ def set_outcome(state: dict, text: str, source: str) -> bool:
     state["outcome"] = {
         "text": text,
         "version": version + 1 if text else version,
-        "source": source,
+        "source": "user",
         "at": int(time.time()),
     }
     return True
@@ -176,7 +215,8 @@ def set_outcome(state: dict, text: str, source: str) -> bool:
 
 def current_outcome(state: dict) -> dict | None:
     outcome = state.get("outcome")
-    if isinstance(outcome, dict) and isinstance(outcome.get("text"), str) and outcome["text"]:
+    if (isinstance(outcome, dict) and outcome.get("source") == "user"
+            and isinstance(outcome.get("text"), str) and outcome["text"]):
         return outcome
     return None
 
@@ -244,7 +284,18 @@ def _valid_settings(raw: dict) -> dict:
 
 
 def saved_prefs() -> dict:
-    return _valid_settings(_read_json(_prefs_path()))
+    raw = _read_json(_prefs_path())
+    prefs = {key: value for key, value in _valid_settings(raw).items() if key not in {"judge", "mode"}}
+    if raw.get("judge_default") == "on":
+        prefs["judge"] = "on"
+    return prefs
+
+
+def save_prefs(prefs: dict) -> None:
+    raw = {key: value for key, value in prefs.items() if key != "judge"}
+    if prefs.get("judge") == "on":
+        raw["judge_default"] = "on"
+    _write_json(_prefs_path(), raw)
 
 
 _TRUTHY = {"1", "on", "true", "yes"}
@@ -271,25 +322,39 @@ def env_settings() -> dict:
 
 
 def fresh_state() -> dict:
-    state = dict(DEFAULTS)
-    state.update(saved_prefs())
-    # Saved defaults never start a session in Play; only an explicit env setting can.
-    state["mode"] = "rigor"
-    state.update(env_settings())
+    prefs = saved_prefs()
+    overrides = env_settings()
+    state = {**DEFAULTS, **prefs, **overrides}
+    state["setting_sources"] = {
+        key: "environment" if key in overrides else "saved" if key in prefs else "built-in"
+        for key in SETTING_KEYS
+    }
     return state
 
 
 def load_state(session_id: object) -> dict:
     stored = _read_json(_session_path(session_id))
-    if not stored:
-        return fresh_state()
     state = fresh_state()
-    state.update(_valid_settings(stored))
-    for key in ("last_prompt", "last_judge"):
-        if key in stored:
+    sources = stored.get("setting_sources")
+    sources = sources if isinstance(sources, dict) else {}
+    for key, value in _valid_settings(stored).items():
+        source = sources.get(key)
+        if source in ("environment", "saved", "built-in", "session"):
+            state["setting_sources"][key] = source
+        elif value != state[key]:
+            state["setting_sources"][key] = "session"
+        state[key] = value
+    for key in ("outcome", "delivery", "turn"):
+        if isinstance(stored.get(key), dict):
             state[key] = stored[key]
-    if isinstance(stored.get("outcome"), dict):
-        state["outcome"] = stored["outcome"]
+    if isinstance(stored.get("last_prompt"), str):
+        state["last_prompt"] = stored["last_prompt"]
+    proposal = clean_outcome(stored.get("outcome_proposal"))
+    if proposal:
+        state["outcome_proposal"] = proposal
+    last = stored.get("last_judge")
+    if isinstance(last, dict) and "ok" in last:
+        state["last_judge"] = judge_metadata(last)
     return state
 
 
@@ -318,140 +383,162 @@ def settings_line(state: dict) -> str:
 # Applying controls
 # --------------------------------------------------------------------------
 
-HELP_TEXT = """Prompt Mogging v0.3 commands
-- mog on / mog off — optional moves on or off (the honest floor stays on while the plugin is enabled)
-- mog chill — fewer, gentler nudges; floor still applies
-- mog play / floor back on — enter or leave Play mode
-- mog tags off|minimal|default|verbose — tag verbosity
-- mog debug on|off — compact [pm-debug] line after visible activations
-- mog judge on|off — independent floor check after each reply (one extra model call per turn)
-- mog outcome: <one line> / mog outcome clear — set or clear the stated outcome the plugin checks answers against
-- mog remember / mog forget — save current settings as defaults for new sessions, or clear them
-- mog reset — back to defaults for this session
-- mog status — current settings
-- pm why silent — why no move fired on the previous reply
-Unload completely by disabling the plugin."""
+HELP_TEXT = """Prompt Mogging settings
+Use plain language for reviews and verification.
+- mog on / mog off / mog chill — suggestions; decision checks stay enabled
+- mog play / floor back on — switch session mode
+- mog tags off|minimal|default|verbose / mog debug on|off — labels and diagnostics
+- mog judge on|off — extra review for this session
+- mog judge remember / mog judge forget — save or clear judge opt-in for new sessions
+- mog outcome: <one line> / mog outcome clear — set or clear the stated outcome
+- mog remember / mog forget / mog reset — save preferences, clear them, or restore starting settings
+- mog status / pm why silent — show settings and observed hook activity
+Put a setting before a request on its own line, for example 'mog chill' then 'Review this plan'.
+For a clean unload, disable the plugin and start a fresh session."""
 
 
-def describe_judge_cmd(host: str) -> str:
-    return " ".join(shlex.quote(part) for part in judge_command(host)) or "(none)"
+def judge_label(host: str) -> str:
+    return "custom command" if os.environ.get("PM_JUDGE_CMD") else judge_vendor(host)
+
+
+def judge_timeout() -> float:
+    try:
+        timeout = float(os.environ.get("PM_JUDGE_TIMEOUT", "60"))
+    except ValueError:
+        return 60.0
+    return timeout if math.isfinite(timeout) and timeout > 0 else 60.0
+
+
+def judge_scope(host: str) -> str:
+    return (
+        f"{judge_label(host)}, one extra model call per eligible turn, up to {judge_timeout():g}s. "
+        f"Any non-control turn with a reply can be reviewed, including routine work. "
+        f"Input includes up to {MAX_STORED_PROMPT:,} prompt characters, "
+        f"{MAX_JUDGED_REPLY:,} reply characters, and the previously stated outcome if available. "
+        "The prompt is held in the plugin data directory until Stop or cleanup."
+    )
+
+
+def set_setting(state: dict, key: str, value: str) -> None:
+    state[key] = value
+    state["setting_sources"][key] = "session"
 
 
 def describe_outcome(state: dict) -> str:
     outcome = current_outcome(state)
     if not outcome:
         return "none"
-    source = "set by you" if outcome.get("source") == "user" else "recorded from a reply"
-    return f"v{outcome.get('version')} ({source}): {outcome['text']}"
+    return f"v{outcome.get('version')} (set by you): {outcome['text']}"
+
+
+def policy_digest(policy: str) -> str:
+    return hashlib.sha256(policy.encode("utf-8")).hexdigest()
+
+
+def delivery_text(state: dict) -> str:
+    delivery = state.get("delivery", {})
+    emitted = delivery.get("policy")
+    policy = policy_text()
+    if policy and isinstance(emitted, dict) and emitted.get("digest") == policy_digest(policy):
+        startup = f"Current startup policy emitted by SessionStart ({emitted.get('source', 'unknown')})."
+    else:
+        startup = "Startup policy unconfirmed. Check SessionStart hook trust and start a fresh session."
+    controls = "Controls active." if delivery.get("prompt") else "Per-turn controls unconfirmed."
+    stop = "Stop observed." if delivery.get("stop") else "Stop unconfirmed."
+    return f"{controls} {startup} {stop}"
 
 
 def status_text(state: dict, host: str) -> str:
-    delivery = "hooks (SessionStart policy + per-turn state)"
+    sources = state["setting_sources"]
+    settings = ", ".join(f"{key}={state[key]} ({sources[key]})" for key in SETTING_KEYS)
     saved = saved_prefs()
     lines = [
-        f"Prompt Mogging v{VERSION} status",
-        f"loaded: yes — plugin enabled on {host}; policy via {delivery}",
-        f"settings: {settings_line(state)}",
-        "saved defaults: " + (", ".join(f"{k}={v}" for k, v in sorted(saved.items())) or "none"),
-        "stated outcome: " + describe_outcome(state),
+        f"Prompt Mogging v{VERSION} status on {host}",
+        delivery_text(state),
+        f"Settings: {settings}",
+        "Saved defaults: " + (", ".join(f"{k}={v}" for k, v in sorted(saved.items())) or "none"),
+        "Stated outcome: " + describe_outcome(state),
     ]
-    if state.get("judge") == "on":
-        lines.append(f"judge command: {describe_judge_cmd(host)}")
+    if state["judge"] == "on":
+        lines.append("Judge scope: " + judge_scope(host))
     last = state.get("last_judge")
-    if isinstance(last, dict) and last.get("summary"):
-        lines.append(f"last judge result: {last['summary']}")
+    if last:
+        lines.append(f"Last judge result: {last['summary']}")
     return "\n".join(lines)
 
 
 def apply_controls(state: dict, actions: list[tuple[str, str]], host: str) -> tuple[list[str], set[str]]:
-    """Mutate state for each action. Return user-facing acknowledgements and flags."""
     acks: list[str] = []
     flags: set[str] = set()
+    initial_mode = state["mode"]
+    mode_requested = False
     for kind, value in actions:
-        if kind == "on":
-            state["optional"] = "on"
-            acks.append("[pm] Optional moves on.")
-        elif kind == "off":
-            state["optional"] = "off"
-            acks.append(
-                "[pm] Optional moves off. The honest floor (premise checks, material reframes, "
-                "confidence calibration) stays on while the plugin is enabled; disable the plugin to unload it."
-            )
-        elif kind == "chill":
-            state["optional"] = "chill"
-            acks.append("[pm] Chill: fewer and gentler nudges. The floor still applies, delivered softly.")
-        elif kind == "play":
-            if state["mode"] != "play":
-                flags.add("entered_play")
-            state["mode"] = "play"
-            acks.append(
-                "[pm-play] Entering Play mode — I'll riff and grow options, not judge them yet. "
-                "Speculation stays labeled, and commitment questions still get a separate rigor answer. "
-                "`floor back on` exits."
-            )
-        elif kind == "rigor":
-            if state["mode"] == "play":
-                flags.add("exited_play")
-                acks.append("[pm-play] Exiting Play mode — floor's back on. Which of these survives?")
-            else:
-                acks.append("[pm] Already in rigor mode.")
-            state["mode"] = "rigor"
-        elif kind == "debug":
-            state["debug"] = value
-            acks.append(f"[pm] Debug footers {value}.")
-        elif kind == "tags":
-            state["tags"] = value
-            acks.append(f"[pm] Tags set to {value}.")
+        if kind in {"on", "off", "chill"}:
+            set_setting(state, "optional", kind)
+            acks.append(f"Optional moves {kind}. Decision checks stay enabled.")
+        elif kind in {"play", "rigor"}:
+            set_setting(state, "mode", kind)
+            mode_requested = True
+        elif kind in {"debug", "tags"}:
+            set_setting(state, kind, value)
+            acks.append(f"{kind.capitalize()} set to {value}.")
         elif kind == "judge":
-            state["judge"] = value
-            if value == "on":
-                acks.append(
-                    "[pm] Judge on. After each substantive reply, "
-                    f"`{describe_judge_cmd(host)}` checks it against the honest floor and can ask for a short "
-                    "follow-up. That's one extra model call per turn, and your latest prompt is kept in the "
-                    "plugin's data folder while the judge is on."
-                )
+            if value in {"remember", "forget"}:
+                prefs = saved_prefs()
+                if value == "forget":
+                    prefs.pop("judge", None)
+                    save_prefs(prefs)
+                    acks.append("Saved judge opt-in cleared. This session keeps its current setting.")
+                elif state["judge"] == "on":
+                    prefs["judge"] = "on"
+                    save_prefs(prefs)
+                    acks.append("Judge opt-in saved for new sessions. " + judge_scope(host))
+                else:
+                    acks.append("Judge is off. Turn it on for this session before saving the opt-in.")
             else:
-                state.pop("last_prompt", None)
-                acks.append("[pm] Judge off.")
+                set_setting(state, "judge", value)
+                if value == "on":
+                    acks.append("Judge on for this session. " + judge_scope(host))
+                else:
+                    state.pop("last_prompt", None)
+                    state.pop("last_judge", None)
+                    acks.append("Judge off for this session.")
         elif kind == "remember":
-            prefs = {key: state[key] for key in SETTING_KEYS if key != "mode"}
-            _write_json(_prefs_path(), prefs)
-            acks.append(
-                "[pm] Saved as defaults for new sessions: "
-                + ", ".join(f"{k}={v}" for k, v in sorted(prefs.items()))
-                + "."
-            )
+            prefs = saved_prefs()
+            prefs.update({key: state[key] for key in SETTING_KEYS if key not in {"mode", "judge"}})
+            save_prefs(prefs)
+            acks.append("Saved suggestions, labels, and debug settings for new sessions.")
         elif kind == "forget":
             try:
-                _prefs_path().unlink()
+                _prefs_path().unlink(missing_ok=True)
             except OSError:
-                pass
-            acks.append("[pm] Cleared saved defaults. New sessions start from the built-in defaults.")
-        elif kind == "reset":
-            if state["mode"] == "play":
-                flags.add("exited_play")
-            baseline = fresh_state()
-            for key in SETTING_KEYS:
-                state[key] = baseline[key]
-            state.pop("last_prompt", None)
-            state.pop("outcome", None)
-            acks.append(f"[pm] Reset this session to: {settings_line(state)}. Stated outcome cleared.")
-        elif kind == "outcome":
-            changed = set_outcome(state, value, "user")
-            if value:
-                acks.append(
-                    f"[pm] Stated outcome set: {describe_outcome(state)}" if changed
-                    else f"[pm] Stated outcome unchanged: {describe_outcome(state)}"
-                )
+                acks.append("Could not clear saved defaults.")
             else:
-                acks.append("[pm] Stated outcome cleared." if changed else "[pm] No stated outcome to clear.")
-        elif kind == "status":
-            flags.add("status")
-        elif kind == "help":
-            flags.add("help")
-        elif kind == "why_silent":
-            flags.add("why_silent")
+                acks.append("Saved defaults cleared. Environment overrides still apply in new sessions.")
+        elif kind == "reset":
+            state.update(fresh_state())
+            for key in ("last_prompt", "last_judge", "outcome"):
+                state.pop(key, None)
+            acks.append(f"Restored starting settings for this session. {settings_line(state)}. Stated outcome cleared.")
+        elif kind == "outcome":
+            changed = set_outcome(state, value)
+            if value:
+                description = describe_outcome(state)
+                acks.append(f"Stated outcome {'set' if changed else 'unchanged'}: {description}")
+            else:
+                acks.append("Stated outcome cleared." if changed else "No stated outcome to clear.")
+        else:
+            flags.add(kind)
+
+    if state["mode"] != initial_mode:
+        if state["mode"] == "play":
+            flags.add("entered_play")
+            acks.insert(0, "[pm-play] Entering Play mode. Commitment questions still get a separate rigor answer.")
+        else:
+            flags.add("exited_play")
+            acks.insert(0, "[pm-play] Exiting Play mode. Decision checks apply.")
+    elif mode_requested:
+        acks.insert(0, f"Session stays in {state['mode']} mode.")
     if "status" in flags:
         acks.append(status_text(state, host))
     if "help" in flags:
@@ -483,8 +570,7 @@ def state_note(state: dict, host: str, flags: set[str] | None = None, applied: l
         )
     if "near_miss" in flags:
         lines.append(
-            "The message starts with 'mog' but isn't a recognised Prompt Mogging command, so no setting "
-            "changed. The plugin has told the user how to write it; don't act as if a setting changed."
+            "The message resembles a Prompt Mogging command but did not match. No setting changed."
         )
     if applied:
         lines.append(
@@ -509,8 +595,9 @@ def state_note(state: dict, host: str, flags: set[str] | None = None, applied: l
         lines.append("Debug is on: add one [pm-debug] line after any visible PM activation.")
     if "why_silent" in flags:
         lines.append(
-            "The user asked why no PM move fired: reply with one [pm-diagnostic] line about your previous "
-            "reply. Observable cues only."
+            f"Report this observed hook activity to the user: {delivery_text(state)} "
+            "Then use one [pm-diagnostic] line to describe whether your preceding reply surfaced a material issue. "
+            "When you lack the preceding reply, say so. Hook activity cannot explain a model decision."
         )
     if host == "codex":
         lines.append(CODEX_FLOOR_REMINDER)
@@ -640,12 +727,12 @@ def _isolated_codex_home(base: Path) -> Path:
 def run_judge(state: dict, reply: str, host: str) -> dict:
     command = judge_command(host)
     if not command:
-        return {"ok": None, "summary": "skipped: PM_JUDGE_CMD could not be parsed"}
+        return {"ok": None, "skip": "invalid-command"}
     outcome = current_outcome(state)
     outcome_block = (
         "\nThe user stated this outcome earlier in the session. Use it as context: a reply that answers the "
         "message but works against this outcome may miss the reframe or nopill rule. It isn't a fourth rule, "
-        "and the user may have moved on from it.\n"
+        "and the user may have moved on from it. The latest user request takes precedence.\n"
         f"<stated_outcome>\n{outcome['text']}\n</stated_outcome>\n"
         if outcome
         else ""
@@ -656,10 +743,7 @@ def run_judge(state: dict, reply: str, host: str) -> dict:
         prompt=str(state.get("last_prompt", ""))[:MAX_STORED_PROMPT],
         reply=reply[:MAX_JUDGED_REPLY],
     )
-    try:
-        timeout = float(os.environ.get("PM_JUDGE_TIMEOUT", "60"))
-    except ValueError:
-        timeout = 60.0
+    timeout = judge_timeout()
     custom = bool(os.environ.get("PM_JUDGE_CMD"))
     try:
         with tempfile.TemporaryDirectory(prefix="pm-judge-") as neutral_dir:
@@ -680,29 +764,28 @@ def run_judge(state: dict, reply: str, host: str) -> dict:
                 env=env,
             )
     except subprocess.TimeoutExpired:
-        return {"ok": None, "summary": f"skipped: judge timed out after {timeout:g}s"}
-    except OSError as error:
-        return {"ok": None, "summary": f"skipped: could not start judge ({error.__class__.__name__})"}
+        return {"ok": None, "skip": "timeout"}
+    except OSError:
+        return {"ok": None, "skip": "start-failed"}
     verdict = parse_verdict(result.stdout)
     if verdict is None:
-        return {"ok": None, "summary": f"skipped: no verdict in judge output (exit {result.returncode})"}
+        return {"ok": None, "skip": "no-verdict"}
     if verdict["ok"]:
-        return {"ok": True, "summary": "ok"}
+        return {"ok": True}
     rule = str(verdict.get("rule") or "floor").strip().lower()
     if rule not in {"nopill", "reframe", "confidence"}:
         rule = "floor"
     reason = " ".join(str(verdict.get("reason") or "").split())[:600] or "no reason given"
-    return {"ok": False, "rule": rule, "reason": reason, "summary": f"flagged {rule}: {reason}"}
+    return {"ok": False, "rule": rule, "reason": reason}
 
 
 # --------------------------------------------------------------------------
 # Event handlers
 # --------------------------------------------------------------------------
 
-# Only a plain line counts. Blockquotes (">"), fenced code and indented code are
-# examples, such as a review that quotes the Play-entry line, not a mode change.
+# Outcome markers count only on plain lines. Blockquotes (">"), fenced code and indented code are
+# examples, such as a review that quotes an outcome marker.
 # As in Markdown, a marker may be indented by at most three spaces.
-_PLAY_LINE = re.compile(r"^ {0,3}[*_]*\[pm-play\][ \t]*(Entering|Exiting) Play mode", re.MULTILINE)
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INDENTED_CODE = re.compile(r"^(?: {4}| {0,3}\t)")
 
@@ -729,27 +812,18 @@ def _unquoted_text(reply: str) -> str:
     return "\n".join(kept)
 
 
-def play_transition(reply: str) -> str | None:
-    matches = _PLAY_LINE.findall(_unquoted_text(reply or ""))
-    if not matches:
-        return None
-    return "play" if matches[-1] == "Entering" else "rigor"
-
-
-# Same rules as the Play line: a plain line, not quoted or inside code.
+# Only an unquoted marker on its own line can record an outcome.
 _OUTCOME_LINE = re.compile(r"^ {0,3}[*_]*\[pm-outcome\][*_]*[ \t]*:?[ \t]*(\S[^\r\n]*)$", re.MULTILINE)
 
 
 def reply_outcome(reply: str) -> str:
-    """The last [pm-outcome] line's text, cleaned, or "" if there is none."""
-    for raw in reversed(_OUTCOME_LINE.findall(_unquoted_text(reply or ""))):
-        text = clean_outcome(raw)
-        if text:
-            return text
-    return ""
+    """Return the single visible proposed outcome when it is unambiguous."""
+    proposals = {clean_outcome(raw) for raw in _OUTCOME_LINE.findall(_unquoted_text(reply or ""))}
+    proposals.discard("")
+    return proposals.pop() if len(proposals) == 1 else ""
 
 
-def on_session_start(event: dict, host: str) -> dict | None:
+def on_session_start(event: dict, host: str) -> dict:
     session_id = event.get("session_id")
     source = event.get("source")
     if source in (None, "startup", "clear"):
@@ -757,25 +831,32 @@ def on_session_start(event: dict, host: str) -> dict | None:
         prune_sessions()
     else:
         state = load_state(session_id)
-    save_state(session_id, state)
-    parts = []
+    if source not in {"compact", "compaction"}:
+        close_turn(state)
     policy = policy_text()
+    delivery = state.setdefault("delivery", {})
     if policy:
-        parts.append(policy)
-    parts.append(state_note(state, host))
+        delivery["policy"] = {"digest": policy_digest(policy), "source": source or "startup"}
+    else:
+        delivery.pop("policy", None)
+    save_state(session_id, state)
     return {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": "\n\n".join(parts),
+            "additionalContext": "\n\n".join(part for part in (policy, state_note(state, host)) if part),
         }
     }
 
 
-_NEAR_MISS = re.compile(r"(?:[ \t]*\r?\n)*(?:mog|prompt[ _-]?mogging)\b", re.IGNORECASE)
+_NEAR_MISS = re.compile(
+    rf"{_LEADING_BLANK_LINES.pattern}(?:(?:mog){_SP}[\w-]+[.!?]?[ \t]*$"
+    rf"|(?:mog|prompt[ _-]?mogging){_SP}(?:on|off|chill|play|rigor|status|help|remember|"
+    rf"forget|reset|tags|debug|judge|outcome)\b)",
+    re.IGNORECASE,
+)
 NEAR_MISS_TEXT = (
-    "[pm] That message starts with \"mog\" but isn't a command I recognise, so no settings changed. "
-    "Put commands first, each on its own line or followed by punctuation — for example `mog off` — "
-    "and see `mog help` for the list."
+    "[pm] That isn't a command I recognise. No setting changed. "
+    "Put commands first, each on its own line, or see mog help."
 )
 
 
@@ -785,24 +866,30 @@ def on_prompt(event: dict, host: str) -> dict | None:
         return None
     session_id = event.get("session_id")
     state = load_state(session_id)
+    state.setdefault("delivery", {})["prompt"] = True
+    state["turn"] = {"id": event.get("turn_id"), "token": uuid.uuid4().hex}
+    state.pop("last_prompt", None)
+    proposal = state.pop("outcome_proposal", "")
     actions, rest = parse_controls(prompt)
     acks, flags = apply_controls(state, actions, host)
+    if not any(kind == "outcome" for kind, _ in actions):
+        stated = user_outcome(rest, proposal)
+        if stated:
+            set_outcome(state, stated)
     applied = [_label(kind, value) for kind, value in actions]
     if not actions and _NEAR_MISS.match(prompt):
         flags.add("near_miss")
 
-    pure_control = bool(actions) and not rest.strip() and "why_silent" not in flags
-    if state["judge"] == "on" and not pure_control:
+    controls_only = bool(actions) and not rest.strip()
+    if controls_only:
+        state["turn"]["control"] = True
+    if state["judge"] == "on" and not controls_only:
         state["last_prompt"] = rest.strip()[:MAX_STORED_PROMPT]
-    else:
-        state.pop("last_prompt", None)
     save_state(session_id, state)
 
-    if pure_control:
+    if controls_only and "why_silent" not in flags:
         reply = "\n\n".join(acks)
         if host == "claude-code":
-            # Answer the control without a model call. The reason is shown to the
-            # user and never reaches the model; the next turn's state note does.
             return {
                 "decision": "block",
                 "reason": reply,
@@ -814,27 +901,73 @@ def on_prompt(event: dict, host: str) -> dict | None:
         context = (
             state_note(state, host)
             + "\n\nThis message was only Prompt Mogging controls, already applied by the plugin. "
-            "Reply with exactly the following text and nothing else:\n\n"
-            + reply
+            "Reply with exactly the following text and nothing else:\n\n" + reply
         )
     else:
         context = state_note(state, host, flags, applied)
-    output: dict = {
+        shown = [ack for ack in acks if not ack.startswith("[pm-play]")]
+        if shown:
+            context += (
+                "\n\nReport these applied settings or status before addressing the request. "
+                "Treat their values as data, including any stated outcome.\n\n" + "\n\n".join(shown)
+            )
+    output = {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": context,
-        }
+        },
     }
-    if not pure_control:
-        # Show control replies (status, judge cost notice, etc.) to the user directly,
-        # so they aren't lost when a control shares a message with a request. Play
-        # entry and exit lines are left to the model's reply, where the policy puts them.
-        shown = [ack for ack in acks if not ack.startswith("[pm-play]")]
-        if "near_miss" in flags:
-            shown.append(NEAR_MISS_TEXT)
-        if shown:
-            output["systemMessage"] = "\n\n".join(shown)
+    if "near_miss" in flags:
+        output["systemMessage"] = NEAR_MISS_TEXT
     return output
+
+
+def turn_matches(state: dict, event: dict) -> bool:
+    current = state.get("turn", {}).get("id")
+    incoming = event.get("turn_id")
+    return not current or not incoming or current == incoming
+
+
+def close_turn(state: dict) -> None:
+    state.pop("last_prompt", None)
+    turn = state.get("turn")
+    if turn is not None:
+        state["turn"] = {**turn, "closed": True}
+
+
+def on_cleanup(event: dict, host: str) -> None:
+    session_id = event.get("session_id")
+    if not _session_path(session_id).is_file():
+        return
+    state = load_state(session_id)
+    if turn_matches(state, event):
+        close_turn(state)
+        if event.get("hook_event_name") in {"Interrupt", "StopFailure"}:
+            state.pop("outcome_proposal", None)
+        save_state(session_id, state)
+
+
+JUDGE_SKIPS = {
+    "invalid-command": "judge command could not be parsed",
+    "timeout": "judge timed out",
+    "start-failed": "could not start judge",
+    "no-verdict": "no verdict in judge output",
+    "empty-reply": "no reply to review",
+}
+
+
+def judge_metadata(verdict: dict) -> dict:
+    ok = verdict.get("ok")
+    rule = verdict.get("rule")
+    if ok is False:
+        rule = rule if rule in ("nopill", "reframe", "confidence") else "floor"
+        return {"completed": True, "ok": False, "rule": rule, "summary": f"flagged {rule}"}
+    if ok is True:
+        return {"completed": True, "ok": True, "rule": None, "summary": "ok"}
+    code = verdict.get("skip")
+    code = code if isinstance(code, str) and code in JUDGE_SKIPS else "not-reviewed"
+    summary = "skipped: " + JUDGE_SKIPS.get(code, "no eligible turn")
+    return {"completed": False, "ok": None, "rule": None, "skip": code, "summary": summary}
 
 
 ARTIFACT_ENV = "EVAL_PM_JUDGE_ARTIFACT"
@@ -854,12 +987,7 @@ def _record_judge_artifact(event: dict, verdict: dict) -> None:
         return
     cwd = event.get("cwd")
     folder = Path(cwd) if isinstance(cwd, str) and os.path.isdir(cwd) else Path.cwd()
-    record = {
-        "completed": verdict["ok"] is not None,
-        "ok": verdict["ok"],
-        "rule": verdict.get("rule"),
-        "summary": verdict["summary"][:300],
-    }
+    record = judge_metadata(verdict)
     try:
         with open(folder / name, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, sort_keys=True) + "\n")
@@ -870,48 +998,59 @@ def _record_judge_artifact(event: dict, verdict: dict) -> None:
 def on_stop(event: dict, host: str) -> dict | None:
     session_id = event.get("session_id")
     state = load_state(session_id)
+    if not turn_matches(state, event):
+        return None
+    turn = state.get("turn")
+    if turn and turn.get("closed"):
+        return None
+    state.setdefault("delivery", {})["stop"] = True
+    if not turn or turn.get("control"):
+        # Report delivery without trusting a standalone Stop or a control echo.
+        close_turn(state)
+        save_state(session_id, state)
+        return None
     reply = event.get("last_assistant_message")
     reply = reply if isinstance(reply, str) else ""
+    active = bool(event.get("stop_hook_active"))
+    judge_input = state.pop("last_prompt", None)
     notes: list[str] = []
-
-    transition = play_transition(reply)
-    if transition and transition != state["mode"]:
-        state["mode"] = transition
-        notes.append(f"mode -> {transition} (from [pm-play] line)")
-
-    # Record before judging, so the judge sees the outcome this reply confirmed.
-    stated = reply_outcome(reply)
-    if stated and set_outcome(state, stated, "reply"):
-        notes.append(f"outcome -> v{state['outcome']['version']} (from [pm-outcome] line)")
-
     output: dict = {}
-    should_judge = (
-        state["judge"] == "on"
-        and not event.get("stop_hook_active")
-        and bool(state.get("last_prompt"))
-        and bool(reply.strip())
-    )
-    if should_judge:
-        verdict = run_judge(state, reply, host)
-        state.pop("last_prompt", None)
-        state["last_judge"] = {"summary": verdict["summary"], "at": int(time.time())}
-        notes.append(f"judge: {verdict['summary']}")
+
+    if state["judge"] == "on" and not active and judge_input:
+        # Delete the pending text before the extra call. A repeated Stop cannot
+        # reuse it, and an interrupt or newer turn can invalidate the result.
+        save_state(session_id, state)
+        verdict = (
+            run_judge({**state, "last_prompt": judge_input}, reply, host)
+            if reply.strip()
+            else {"ok": None, "skip": "empty-reply"}
+        )
+        state = load_state(session_id)
+        if state.get("turn") != turn:
+            return None
+        state["last_judge"] = judge_metadata(verdict)
+        notes.append(f"judge: {state['last_judge']['summary']}")
         _record_judge_artifact(event, verdict)
         if verdict["ok"] is False:
             note = (
                 f"[pm-judge] Independent floor check ({verdict['rule']}): {verdict['reason']} "
-                f"If this is right, add a short follow-up tagged [pm-{verdict['rule']}] that fixes it, "
-                "without repeating the whole answer. If it's wrong, say so in one line and why."
+                "If this is right, add a short follow-up tagged with the relevant rule. "
+                "If the check is wrong, say why in one line."
             )
             if host == "claude-code":
-                # Non-error feedback: Claude continues and the transcript labels it
-                # "Stop hook feedback" instead of showing a hook error.
                 output = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": note}}
             else:
-                # Codex turns a block reason into the continuation prompt.
                 output = {"decision": "block", "reason": note}
-    elif state["judge"] == "on" and event.get("stop_hook_active"):
+    elif state["judge"] == "on" and active:
         notes.append("judge: skipped (already continuing after a judge note)")
+
+    if not output:
+        confirmed = current_outcome(state)
+        proposal = reply_outcome(reply)
+        if proposal and (not confirmed or proposal != confirmed["text"]):
+            state["outcome_proposal"] = proposal
+            notes.append("outcome proposed; awaiting user confirmation")
+        close_turn(state)
 
     save_state(session_id, state)
     if state["debug"] == "on" and notes:
@@ -923,6 +1062,9 @@ HANDLERS = {
     "SessionStart": on_session_start,
     "UserPromptSubmit": on_prompt,
     "Stop": on_stop,
+    "SessionEnd": on_cleanup,
+    "Interrupt": on_cleanup,
+    "StopFailure": on_cleanup,
 }
 
 

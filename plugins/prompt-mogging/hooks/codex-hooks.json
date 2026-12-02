@@ -32,6 +32,28 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/pm_hook.py\" --host codex --data-dir \"$PLUGIN_DATA\"",
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/pm_hook.py\" --host codex --data-dir \"$PLUGIN_DATA\"",
+            "timeout": 1
+          }
+        ]
+      }
     ]
   }
 }

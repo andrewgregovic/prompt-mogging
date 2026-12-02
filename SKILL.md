@@ -1,5 +1,7 @@
 # PROMPT_MOGGING — SKILL.md v0.2.3
 
+> Historical design reference for v0.2.3. For the current install and workflow, see the [README](README.md).
+
 **Artifact role:** Chat-native semantic rule runtime for conversational moves.  
 **Runtime shape:** A durable dispatcher silently consults this full loaded skill each turn; this file decides dormant / active / visible behavior.  
 **Version:** v0.2.3 — Play-boundary hardening, loaded-intent patch, tag/dial/debug precision.  

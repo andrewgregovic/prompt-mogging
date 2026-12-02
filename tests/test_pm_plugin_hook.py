@@ -111,15 +111,15 @@ class VerdictAndPlayParsingTests(unittest.TestCase):
         wrapped = json.dumps({"type": "result", "result": 'Verdict:\n{"ok": true}'})
         self.assertEqual(pm_hook.parse_verdict(wrapped), {"ok": True})
 
-    def test_quoted_or_fenced_play_lines_are_ignored(self):
-        for reply in (
-            "Your doc says:\n\n> [pm-play] Entering Play mode — I'll riff.\n\nLooks fine.",
-            "Example:\n\n```\n[pm-play] Entering Play mode\n```\n",
-            "~~~text\n[pm-play] Exiting Play mode\n~~~",
+    def test_explicit_play_requests_are_controls(self):
+        for prompt, expected in (
+            ("Enter Play mode", "play"),
+            ("Switch this session to Play, then riff on the launch", "play"),
+            ("Leave Play mode", "rigor"),
         ):
-            with self.subTest(reply=reply):
-                self.assertIsNone(pm_hook.play_transition(reply))
-        self.assertEqual(pm_hook.play_transition("**[pm-play] Entering Play mode**"), "play")
+            with self.subTest(prompt=prompt):
+                self.assertEqual(pm_hook.parse_controls(prompt)[0], [(expected, "")])
+        self.assertEqual(pm_hook.parse_controls("Riff on three names")[0], [])
 
     def test_outcome_line_is_read_from_plain_lines_only(self):
         self.assertEqual(
@@ -128,7 +128,7 @@ class VerdictAndPlayParsingTests(unittest.TestCase):
         )
         self.assertEqual(pm_hook.reply_outcome("**[pm-outcome]** Fewer chase calls on simple claims**"),
                          "Fewer chase calls on simple claims")
-        self.assertEqual(pm_hook.reply_outcome("[pm-outcome] first\n\n[pm-outcome]: second"), "second")
+        self.assertEqual(pm_hook.reply_outcome("[pm-outcome] first\n\n[pm-outcome]: second"), "")
         for reply in (
             "The policy says:\n\n> [pm-outcome] An example outcome",
             "```\n[pm-outcome] An example outcome\n```",
@@ -252,8 +252,14 @@ class HookProcessTests(unittest.TestCase):
     def test_status_reports_settings(self):
         self.submit("mog chill")
         reason = self.submit("mog status")["reason"]
-        self.assertIn("loaded: yes", reason)
-        self.assertIn("optional=chill", reason)
+        self.assertIn("Controls active. Startup policy unconfirmed.", reason)
+        self.assertIn("optional=chill (session)", reason)
+
+    def test_codex_control_echo_does_not_propose_a_goal(self):
+        self.submit("mog status", host="codex")
+        self.stop("[pm-outcome] An undesired echo", host="codex")
+        self.assertTrue(self.state()["delivery"]["stop"])
+        self.assertNotIn("outcome_proposal", self.state())
 
     def test_why_silent_goes_to_the_model(self):
         output = self.submit("pm why silent")
@@ -273,9 +279,11 @@ class HookProcessTests(unittest.TestCase):
 
     def test_control_replies_are_shown_when_combined_with_a_request(self):
         output = self.submit("mog judge on\nShould I launch next week?")
-        self.assertIn("one extra model call per turn", output["systemMessage"])
+        self.assertIn("one extra model call per eligible turn", self.context(output))
+        self.assertNotIn("systemMessage", output)
         output = self.submit("mog status\nAnd what about pricing?")
-        self.assertIn("settings: mode=rigor", output["systemMessage"])
+        self.assertIn("Settings: mode=rigor", self.context(output))
+        self.assertNotIn("systemMessage", output)
 
     def test_play_transition_in_a_combined_message_is_left_to_the_model(self):
         output = self.submit("mog play\nRiff on this podcast idea")
@@ -284,9 +292,10 @@ class HookProcessTests(unittest.TestCase):
     def test_near_miss_command_is_flagged_and_changes_nothing(self):
         output = self.submit("mog off please")
         self.assertIn("isn't a command I recognise", output["systemMessage"])
-        self.assertIn("no setting changed", self.context(output))
+        self.assertIn("No setting changed", self.context(output))
         self.assertEqual(self.state()["optional"], "on")
-        for text in ("PM on Tuesday we met", "Mogadishu flights next week?", "What does mogging mean?"):
+        for text in ("PM on Tuesday we met", "Mogadishu flights next week?", "What does mogging mean?",
+                     "Prompt Mogging is the project I want reviewed"):
             with self.subTest(text=text):
                 self.assertNotIn("systemMessage", self.submit(text))
 
@@ -328,33 +337,98 @@ class HookProcessTests(unittest.TestCase):
 
     # Stop: Play tracking ---------------------------------------------------
 
-    def test_play_entry_and_exit_lines_update_mode(self):
-        self.stop("Sure!\n\n[pm-play] Entering Play mode — I'll riff.\n\n1. ...")
-        self.assertEqual(self.state()["mode"], "play")
-        self.stop("[pm-play] Play answer: three launch stories...\n\n[pm-nopill] Rigor split: not yet.")
-        self.assertEqual(self.state()["mode"], "play")
-        self.stop("[pm-play] Exiting Play mode — floor's back on.")
+    def test_reply_markers_do_not_change_session_mode(self):
+        self.submit("Riff on three names")
+        self.stop("Sure!\n\n[pm-play] Entering Play mode.\n\n1. ...")
         self.assertEqual(self.state()["mode"], "rigor")
+        self.submit("Enter Play mode")
+        self.stop("[pm-play] Exiting Play mode.")
+        self.assertEqual(self.state()["mode"], "play")
+        self.submit("Leave Play mode")
+        self.assertEqual(self.state()["mode"], "rigor")
+
+    def test_only_final_play_transition_is_acknowledged(self):
+        result = self.submit("mog play; floor back on")["reason"]
+        self.assertIn("stays in rigor", result)
+        self.assertNotIn("[pm-play]", result)
+        self.assertIn("Entering Play mode", self.submit("mog play")["reason"])
+        self.assertNotIn("Entering", self.submit("mog play")["reason"])
+        result = self.submit("floor back on; mog play\nRiff on this")
+        self.assertNotIn("open your reply with the [pm-play]", self.context(result))
+        self.assertEqual(self.state()["mode"], "play")
+
+    def test_status_uses_current_policy_digest(self):
+        start = {"hook_event_name": "SessionStart", "session_id": "s1", "source": "resume"}
+        self.run_hook(start)
+        self.stop("Done.")
+        reason = self.submit("mog status")["reason"]
+        self.assertIn("Current startup policy emitted by SessionStart (resume)", reason)
+        self.assertIn("Stop observed", reason)
+        with unittest.mock.patch.dict(os.environ, {"PM_DATA_DIR": str(self.data)}):
+            with unittest.mock.patch.object(pm_hook, "policy_text", return_value="revised policy"):
+                reason = pm_hook.delivery_text(pm_hook.load_state("s1"))
+                self.assertIn("Startup policy unconfirmed", reason)
+            with unittest.mock.patch.object(pm_hook, "policy_text", return_value=""):
+                pm_hook.on_session_start(start, "claude-code")
+        self.assertNotIn("policy", self.state()["delivery"])
 
     # Stop: stated outcome --------------------------------------------------
 
     OUTCOME = "A one-page churn plan the board can decide from"
 
-    def test_outcome_line_is_stored_and_shown_on_later_turns(self):
-        self.stop(f"Understood.\n\n[pm-outcome] {self.OUTCOME}\n\nHere's the outline.")
-        stored = self.state()["outcome"]
-        self.assertEqual((stored["text"], stored["version"], stored["source"]), (self.OUTCOME, 1, "reply"))
-        note = self.context(self.submit("Now draft section two."))
+    def test_assistant_outcome_is_a_proposal_until_confirmed(self):
+        self.submit("Help develop a churn plan.")
+        self.stop(f"[pm-outcome] {self.OUTCOME}\n\nIs that your goal?")
+        state = self.state()
+        self.assertEqual(state["outcome_proposal"], self.OUTCOME)
+        self.assertNotIn("outcome", state)
+        note = self.context(self.submit("Yes, that’s our goal."))
         self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", note)
+        self.assertEqual(self.state()["outcome"]["source"], "user")
+        self.assertNotIn("outcome_proposal", self.state())
 
-    def test_outcome_versions_only_on_change(self):
-        self.stop(f"[pm-outcome] {self.OUTCOME}")
-        self.stop(f"[pm-outcome] {self.OUTCOME}")
+    def test_user_goal_survives_conflicting_assistant_marker(self):
+        self.submit(f"mog outcome: {self.OUTCOME}")
+        self.submit("Should we discount extensively?")
+        self.stop("[pm-outcome] Get growth by discounting")
+        self.assertEqual(self.state()["outcome"]["text"], self.OUTCOME)
+        self.assertEqual(self.state()["outcome"]["source"], "user")
+        self.submit("Go ahead.")
+        self.assertEqual(self.state()["outcome"]["text"], self.OUTCOME)
+        self.assertNotIn("outcome_proposal", self.state())
+        self.submit("Yes, that's our goal.")
+        self.assertEqual(self.state()["outcome"]["text"], self.OUTCOME)
+
+    def test_plain_language_goal_updates_and_versions_only_on_change(self):
+        self.submit(f"Our goal is {self.OUTCOME}.")
+        self.submit(f"Our goal is {self.OUTCOME}.")
         self.assertEqual(self.state()["outcome"]["version"], 1)
-        self.stop("[pm-outcome] A two-page plan for the exec team")
+        output = self.submit("Change our goal to a two-page plan for the exec team.")
+        self.assertNotIn("decision", output)
         self.assertEqual(self.state()["outcome"]["version"], 2)
-        self.stop("A reply with no outcome line.")
-        self.assertEqual(self.state()["outcome"]["text"], "A two-page plan for the exec team")
+        goal = "a two-page plan for the exec team"
+        self.assertEqual(self.state()["outcome"]["text"], goal)
+        self.submit("> Change our goal to broad acquisition.")
+        self.assertEqual(self.state()["outcome"]["text"], goal)
+
+    def test_legacy_reply_outcome_is_not_authoritative(self):
+        self.submit("Start a session.")
+        path = self.data / "sessions/s1.json"
+        old = self.state()
+        old["outcome"] = {"text": "Legacy assistant suggestion", "version": 5, "source": "reply"}
+        path.write_text(json.dumps(old))
+        note = self.context(self.submit("Should we proceed?"))
+        self.assertNotIn("Legacy assistant suggestion", note)
+        self.submit("Change our goal to protect margin.")
+        self.assertEqual(self.state()["outcome"]["source"], "user")
+        self.assertEqual(self.state()["outcome"]["version"], 6)
+
+    def test_unrelated_prompt_expires_proposal(self):
+        self.submit("Develop a cost plan.")
+        self.stop(f"[pm-outcome] {self.OUTCOME}")
+        self.submit("Convert this CSV.")
+        self.submit("Yes, use that as our goal.")
+        self.assertNotIn("outcome", self.state())
 
     def test_no_outcome_means_no_note_line(self):
         self.stop("Sure, converted.")
@@ -365,9 +439,9 @@ class HookProcessTests(unittest.TestCase):
         output = self.submit(f"mog outcome: {self.OUTCOME}")
         self.assertEqual(output["decision"], "block")
         self.assertIn(f"Stated outcome set: v1 (set by you): {self.OUTCOME}", output["reason"])
-        self.assertIn(f"stated outcome: v1 (set by you): {self.OUTCOME}", self.submit("mog status")["reason"])
+        self.assertIn(f"Stated outcome: v1 (set by you): {self.OUTCOME}", self.submit("mog status")["reason"])
         self.assertIn("Stated outcome cleared.", self.submit("mog outcome clear")["reason"])
-        self.assertIn("stated outcome: none", self.submit("mog status")["reason"])
+        self.assertIn("Stated outcome: none", self.submit("mog status")["reason"])
         self.assertIn("No stated outcome to clear.", self.submit("mog outcome clear")["reason"])
         # A later outcome is numbered after the one that was cleared.
         self.submit("mog outcome: Something new")
@@ -376,22 +450,23 @@ class HookProcessTests(unittest.TestCase):
     def test_outcome_with_a_request_reaches_the_model_in_the_same_turn(self):
         output = self.submit(f"mog outcome: {self.OUTCOME}\nDraft the outline.")
         self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", self.context(output))
-        self.assertIn("Stated outcome set", output["systemMessage"])
+        self.assertIn("Stated outcome set", self.context(output))
 
     def test_reset_and_clear_drop_the_outcome_but_compact_keeps_it(self):
-        self.stop(f"[pm-outcome] {self.OUTCOME}")
+        self.submit(f"Our goal is {self.OUTCOME}.")
         compact = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "compact"})
         self.assertIn(self.OUTCOME, self.context(compact))
         cleared = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "clear"})
         self.assertNotIn(self.OUTCOME, self.context(cleared))
-        self.stop(f"[pm-outcome] {self.OUTCOME}")
+        self.submit(f"Our goal is {self.OUTCOME}.")
         self.assertIn("Stated outcome cleared", self.submit("mog reset")["reason"])
         self.assertNotIn("outcome", self.state())
 
     def test_outcome_change_is_reported_in_debug(self):
         self.submit("mog debug on")
+        self.submit("Prepare a plan.")
         output = self.stop(f"[pm-outcome] {self.OUTCOME}")
-        self.assertIn("outcome -> v1 (from [pm-outcome] line)", output["systemMessage"])
+        self.assertIn("outcome proposed; awaiting user confirmation", output["systemMessage"])
 
     # Stop: judge -----------------------------------------------------------
 
@@ -465,8 +540,9 @@ class HookProcessTests(unittest.TestCase):
             with self.subTest(host=host):
                 env = self.fake_cli(name)
                 self.submit("Should I launch next week?", session=host, host=host, **env)
-                self.stop("Yes, launch it.", session=host, host=host, **env)
-                summary = self.state(host)["last_judge"]["summary"]
+                output = self.stop("Yes, launch it.", session=host, host=host, **env)
+                summary = output["reason"] if host == "codex" else self.context(output)
+                self.assertEqual(self.state(host)["last_judge"]["summary"], "flagged nopill")
                 cwd = summary.split("cwd=", 1)[1].split(" home=", 1)[0]
                 self.assertIn("pm-judge-", Path(cwd).parent.name)
                 self.assertFalse(Path(cwd).exists(), "temporary judge folder should be removed")
@@ -496,6 +572,7 @@ class HookProcessTests(unittest.TestCase):
         records = [json.loads(line) for line in (workdir / "pm-judge.jsonl").read_text().splitlines()]
         self.assertEqual(records, [{"completed": True, "ok": False, "rule": "nopill", "summary": records[0]["summary"]}])
         self.assertNotIn("Should I launch next week?", (workdir / "pm-judge.jsonl").read_text())
+        self.assertNotIn("No users or prototype yet", (workdir / "pm-judge.jsonl").read_text())
 
     def test_judge_artifact_marks_a_judge_that_gave_no_verdict(self):
         workdir = self.temp / "workspace"
@@ -543,8 +620,9 @@ class HookProcessTests(unittest.TestCase):
             with self.subTest(host=host):
                 env = {**self.fake_cli("codex"), "CODEX_HOME": str(real_home), **extra}
                 self.submit("Should I launch next week?", session=host, host=host, **env)
-                self.stop("Yes, launch it.", session=host, host=host, **env)
-                summary = self.state(host)["last_judge"]["summary"]
+                output = self.stop("Yes, launch it.", session=host, host=host, **env)
+                summary = output["reason"] if host == "codex" else self.context(output)
+                self.assertEqual(self.state(host)["last_judge"]["summary"], "flagged nopill")
                 home = summary.split(" home=", 1)[1].split(" files=", 1)[0]
                 files = summary.split(" files=", 1)[1].split(" args=", 1)[0]
                 self.assertNotEqual(home, str(real_home))
@@ -604,17 +682,32 @@ class HookProcessTests(unittest.TestCase):
         self.assertIsNone(self.stop("Yes, offer the discount.", PM_JUDGE="on", PM_JUDGE_CMD=cmd))
         self.assertEqual(self.state()["last_judge"]["summary"], "ok")
 
-    def test_judge_sees_an_outcome_recorded_in_the_reply_it_judges(self):
+    def test_judge_uses_confirmed_outcome_not_reply_proposal(self):
         cmd = self.fake_judge(
             """
             import json, sys
-            assert "<stated_outcome>\\nA plan the board can decide from\\n</stated_outcome>" in sys.stdin.read()
+            prompt = sys.stdin.read()
+            assert "<stated_outcome>\\nProtect margin\\n</stated_outcome>" in prompt
+            assert "What about churn?" in prompt
+            assert "<stated_outcome>\\nCut churn\\n</stated_outcome>" not in prompt
             print(json.dumps({"ok": True}))
             """
         )
-        self.submit("Write me a churn plan for the board.", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
-        self.stop("[pm-outcome] A plan the board can decide from\n\nPlan: ...", PM_JUDGE="on", PM_JUDGE_CMD=cmd)
+        env = {"PM_JUDGE": "on", "PM_JUDGE_CMD": cmd}
+        self.submit("mog outcome: Protect margin", **env)
+        self.submit("What about churn?", **env)
+        self.stop("[pm-outcome] Cut churn\n\nPlan: ...", **env)
         self.assertEqual(self.state()["last_judge"]["summary"], "ok")
+        self.assertEqual(self.state()["outcome"]["text"], "Protect margin")
+        self.assertEqual(self.state()["outcome_proposal"], "Cut churn")
+
+    def test_judge_flagged_reply_cannot_replace_outcome(self):
+        env = {"PM_JUDGE": "on", "PM_JUDGE_CMD": self.fake_judge(self.FLAGGING_JUDGE)}
+        self.submit("mog outcome: Protect margin", **env)
+        self.submit("Should I launch next week?", **env)
+        self.stop("[pm-outcome] Discount all accounts\n\nYes, launch it.", **env)
+        self.assertEqual(self.state()["outcome"]["text"], "Protect margin")
+        self.assertNotIn("No users or prototype yet", json.dumps(self.state()))
 
     def test_judge_prompt_has_no_outcome_block_without_an_outcome(self):
         cmd = self.fake_judge(
@@ -641,6 +734,93 @@ class HookProcessTests(unittest.TestCase):
         output = self.stop("Launch it.", **env)
         self.assertNotIn("decision", output)
         self.assertIn("judge timed out", output["systemMessage"])
+
+    def test_judge_persistence_requires_separate_opt_in(self):
+        self.data.mkdir()
+        (self.data / "prefs.json").write_text(json.dumps({"judge": "on", "tags": "minimal"}))
+        self.submit("hello")
+        self.assertEqual(self.state()["judge"], "off")
+        self.assertEqual(self.state()["tags"], "minimal")
+        self.submit("mog judge on; mog remember")
+        self.submit("hello", session="general-remember")
+        self.assertEqual(self.state("general-remember")["judge"], "off")
+        self.submit("mog judge remember")
+        self.submit("mog remember")
+        self.submit("hello", session="explicit-remember")
+        self.assertEqual(self.state("explicit-remember")["judge"], "on")
+        self.submit("hello", session="override", PM_JUDGE="off")
+        self.assertEqual(self.state("override")["judge"], "off")
+        self.submit("mog judge forget")
+        self.assertEqual(self.state()["judge"], "on")
+        self.submit("hello", session="forgotten")
+        self.assertEqual(self.state("forgotten")["judge"], "off")
+
+    def test_judge_status_never_includes_custom_arguments(self):
+        env = {"PM_JUDGE": "on", "PM_JUDGE_CMD": "custom --secret example-secret", "PM_JUDGE_TIMEOUT": "12"}
+        for host in ("claude-code", "codex"):
+            response = self.submit("mog status", host=host, **env)
+            self.assertNotIn("example-secret", json.dumps(response))
+            self.assertIn("custom command", json.dumps(response))
+            self.assertIn("up to 12s", json.dumps(response))
+
+    def test_cleanup_disposes_prompt_and_ignores_a_previous_codex_turn(self):
+        env = {"PM_JUDGE": "on"}
+        def event(name, turn, **payload):
+            return {"hook_event_name": name, "session_id": "s1", "turn_id": turn, **payload}
+        self.run_hook(event("UserPromptSubmit", "a", prompt="First question"), host="codex", **env)
+        self.run_hook(event("UserPromptSubmit", "b", prompt="Second question"), host="codex", **env)
+        self.run_hook(event("Interrupt", "a"), host="codex", **env)
+        self.run_hook(event("Stop", "a", last_assistant_message="[pm-outcome] Previous goal"), host="codex", **env)
+        self.assertEqual(self.state()["last_prompt"], "Second question")
+        self.assertNotIn("outcome", self.state())
+        self.run_hook(event("Interrupt", "b"), host="codex", **env)
+        self.assertNotIn("last_prompt", self.state())
+        self.submit("Private question", **env)
+        self.run_hook({"hook_event_name": "StopFailure", "session_id": "s1"}, **env)
+        self.assertNotIn("last_prompt", self.state())
+
+    def test_interrupt_then_late_stop_cannot_write_before_or_during_next_turn(self):
+        session = {"session_id": "s1"}
+        def submit_turn(key, text):
+            self.run_hook({
+                **session, "hook_event_name": "UserPromptSubmit", "turn_id": key, "prompt": text,
+            }, host="codex")
+
+        submit_turn("a", "Our goal is to protect margin.")
+        self.run_hook({**session, "hook_event_name": "Interrupt", "turn_id": "a"}, host="codex")
+        late = {**session, "hook_event_name": "Stop", "turn_id": "a",
+                "last_assistant_message": "[pm-outcome] Discount to gain share"}
+        self.run_hook(late, host="codex")
+        self.assertTrue(self.state()["turn"]["closed"])
+        self.assertNotIn("outcome_proposal", self.state())
+        submit_turn("b", "What should we check?")
+        self.run_hook(late, host="codex")
+        self.assertNotIn("outcome_proposal", self.state())
+        self.assertEqual(self.state()["outcome"]["text"], "to protect margin")
+
+    def test_completed_turn_proposal_survives_a_normal_session_resume(self):
+        self.submit("Help me decide.")
+        self.stop(f"[pm-outcome] {self.OUTCOME}")
+        self.run_hook({"hook_event_name": "SessionEnd", "session_id": "s1"})
+        self.run_hook({"hook_event_name": "SessionStart", "source": "resume", "session_id": "s1"})
+        self.submit("Yes, that's our outcome.")
+        self.assertEqual(self.state()["outcome"]["text"], self.OUTCOME)
+
+    def test_inflight_judge_result_does_not_replace_newer_turn_state(self):
+        def next_turn(*_):
+            self.assertNotIn("last_prompt", self.state())
+            pm_hook.on_prompt({"session_id": "s1", "turn_id": "b", "prompt": "Next question"}, "codex")
+            return {"ok": False, "rule": "nopill", "reason": "Old judgment"}
+
+        with unittest.mock.patch.dict(os.environ, {"PM_DATA_DIR": str(self.data), "PM_JUDGE": "on"}):
+            pm_hook.on_prompt({"session_id": "s1", "turn_id": "a", "prompt": "Earlier question"}, "codex")
+            with unittest.mock.patch.object(pm_hook, "run_judge", side_effect=next_turn):
+                output = pm_hook.on_stop(
+                    {"session_id": "s1", "turn_id": "a", "last_assistant_message": "Earlier answer"}, "codex",
+                )
+        self.assertIsNone(output)
+        self.assertEqual(self.state()["last_prompt"], "Next question")
+        self.assertNotIn("last_judge", self.state())
 
     def test_nested_judge_session_is_inert(self):
         self.assertIsNone(self.submit("mog off", PM_JUDGE_CHILD="1"))
@@ -687,6 +867,13 @@ class PluginLayoutTests(unittest.TestCase):
         codex = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text())
         self.assertEqual(claude["version"], pm_hook.VERSION)
         self.assertEqual(codex["version"], pm_hook.VERSION)
+
+    def test_decision_review_is_packaged(self):
+        codex = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text())
+        skills = PLUGIN / codex["skills"]
+        entry = (skills / "decision-review" / "SKILL.md").read_text()
+        self.assertIn("\nname: decision-review\n", entry)
+        self.assertIn("\ndescription:", entry)
 
     def test_policy_ships_as_hook_text_not_an_output_style(self):
         self.assertFalse((PLUGIN / "output-styles").exists(), "a plugin output style would duplicate the policy")
