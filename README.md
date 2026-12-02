@@ -8,14 +8,14 @@ Organisations should offer Prompt Mogging on an opt-in basis and let each person
 
 ## Install and try it
 
-Use Python 3.9 or later on `PATH`.
+Use Python 3.9 or later on `PATH`. The install commands below pin the opt-in tester preview to `v0.4.0`. See the [preview release notes](https://github.com/andrewgregovic/prompt-mogging/releases/tag/v0.4.0) for the tested clients and how to report feedback.
 
 ### Claude Code
 
 From a checkout, run `claude --plugin-dir plugins/prompt-mogging` for a local trial. To keep the plugin installed, use the marketplace in Claude Code:
 
 ```text
-/plugin marketplace add andrewgregovic/prompt-mogging
+/plugin marketplace add andrewgregovic/prompt-mogging#v0.4.0
 /plugin install prompt-mogging@prompt-mogging
 ```
 
@@ -24,7 +24,7 @@ Start a fresh local session. Check `/hooks` if the startup policy is unconfirmed
 ### Codex CLI
 
 ```sh
-codex plugin marketplace add andrewgregovic/prompt-mogging
+codex plugin marketplace add andrewgregovic/prompt-mogging --ref v0.4.0
 codex plugin add prompt-mogging@prompt-mogging
 ```
 

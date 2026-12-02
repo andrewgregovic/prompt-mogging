@@ -8,7 +8,7 @@
     {
       "name": "prompt-mogging",
       "source": "./plugins/prompt-mogging",
-      "description": "Prototype v0.3: thinking-partner rules injected by stateful hooks, with an optional judge and floor-finder subagent.",
+      "description": "Decision review, contextual command hints, and an optional judge and floor-finder reviewer.",
       "category": "productivity"
     }
   ]

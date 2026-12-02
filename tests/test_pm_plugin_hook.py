@@ -1,4 +1,4 @@
-"""Check the v0.3 plugin hook: control parsing, session state, Play tracking and the judge."""
+"""Test control parsing, session state, Play behavior, and the optional judge."""
 
 import json
 import stat
@@ -476,7 +476,7 @@ class HookProcessTests(unittest.TestCase):
                         host=host,
                     )
                     text = self.context(output)
-                    self.assertTrue(text.startswith("# Prompt Mogging v0.3"))
+                    self.assertEqual(text.splitlines()[0], f"# Prompt Mogging v{pm_hook.VERSION}")
                     self.assertIn("## Honest floor", text)
                     self.assertIn("[pm-state] mode=rigor", text)
                     self.assertNotIn("force-for-plugin", text)

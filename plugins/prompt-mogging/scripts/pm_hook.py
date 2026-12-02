@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prompt Mogging v0.3 hook for Claude Code and Codex plugins.
+"""Prompt Mogging hook for Claude Code and Codex plugins.
 
 One script handles the main session hooks:
 
@@ -34,7 +34,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 POLICY_FILE = PLUGIN_ROOT / "policy" / "prompt-mogging.md"
 

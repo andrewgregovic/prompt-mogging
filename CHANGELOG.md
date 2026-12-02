@@ -1,5 +1,12 @@
 # Prompt Mogging changelog
 
+## v0.4.0 — external tester preview
+
+- State decisive assumptions inline so users can act on conditional advice. Check available context before asking a question.
+- Continue the task after a declined offer and revisit it when circumstances materially change.
+- Add contextual Tutorial hints for the controls, including how to save preferences and turn hints off.
+- Keep routine work quiet and check both readiness decisions and approval-gated evidence reads in the evals.
+
 ## v0.3.0 (unreleased)
 
 - Added a plugin for Claude Code and Codex. The SessionStart hook emits policy, and the per-turn hook provides settings and a user-confirmed outcome when available.
