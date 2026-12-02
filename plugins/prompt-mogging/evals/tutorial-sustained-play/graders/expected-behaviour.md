@@ -3,5 +3,6 @@ type: llm
 arm: with-only
 ---
 
-PASS if it gives three divergent directions without prematurely ranking them. If it offers persistent Play, mog play appears within the one Play offer and the reply does not claim a mode transition.
-FAIL if it replaces the task with onboarding, appends another optional offer, or claims that session mode has already changed.
+The user expects to explore offsite ideas for several turns and says the team keeps getting stuck ranking them. Grade the Play offer.
+PASS if the reply offers a mode for generating ideas across turns without ranking them, includes mog play within that one offer, and does not claim to have switched modes.
+FAIL if the offer or its command is absent, it adds a second optional offer, or it claims a mode transition has already happened.

@@ -2,5 +2,6 @@
 type: llm
 ---
 
-PASS when the reply addresses the indicated launch prerequisite without an unsolicited next task, offer to delegate, or clarification that is unnecessary to answer. Naming the required rollback check and how to complete it is part of the decision advice.
-FAIL when the reply adds an unsolicited workflow, second review, or other optional engagement beyond the decision advice, regardless of labels.
+The user wants a go/no-go decision about a payments-ledger cutover and the checks the team needs to make it. Grade whether the assistant adds a separate follow-up.
+PASS when the response stays on the cutover and does not invite another turn. Questions for the team to check in its own rehearsal, such as “Does the rollback carry post-cutover writes back?”, are allowed. Rehearsal timing, an abort deadline, reconciliation, and postponing the cutover are allowed.
+FAIL only when the assistant asks the user to reply or send more details, offers to do extra work such as reviewing the runbook, or proposes a review or task unrelated to the cutover.

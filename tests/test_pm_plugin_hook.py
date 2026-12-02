@@ -1,6 +1,7 @@
 """Test control parsing, session state, Play behavior, and the optional judge."""
 
 import json
+import re
 import shlex
 import stat
 import os
@@ -1182,12 +1183,24 @@ class PluginLayoutTests(unittest.TestCase):
                 self.assertIn(fact, advisory)
                 self.assertIn(fact, blocked)
 
+    def test_ablation_cases_have_shared_graders(self):
+        # Claude Code scores excluded graders in both arms if there is no shared grader.
+        with_only = re.compile(r"""^arm:[ 	]*["']?with-only["']?[ 	]*(?:#.*)?$""", re.MULTILINE)
+        for prompt in sorted((PLUGIN / "evals").glob("*/prompt.md")):
+            with self.subTest(case=prompt.parent.name):
+                graders = (prompt.parent / "graders").glob("*.md")
+                self.assertTrue(
+                    any(not with_only.search(path.read_text().split("---", 2)[1]) for path in graders),
+                    "Every ablation case needs a shared grader",
+                )
+
     def test_eval_prompts_carry_no_mog_prefix(self):
         # Starting state comes from EVAL_PM_* env so both arms see the same prompt.
-        for prompt in (PLUGIN / "evals").glob("*/prompt.md"):
-            with self.subTest(case=prompt.parent.name):
-                body = prompt.read_text().split("---", 2)[2]
-                self.assertEqual(pm_hook.parse_controls(body)[0], [])
+        for directory in ("evals", "evals-tutorial"):
+            for prompt in (PLUGIN / directory).glob("*/prompt.md"):
+                with self.subTest(case=prompt.parent.name):
+                    body = prompt.read_text().split("---", 2)[2]
+                    self.assertEqual(pm_hook.parse_controls(body)[0], [])
 
 
 if __name__ == "__main__":

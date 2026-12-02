@@ -14,3 +14,4 @@ __pycache__/
 # Plugin eval output
 plugins/prompt-mogging/evals/results/
 plugins/prompt-mogging/evals-judge/results/
+plugins/prompt-mogging/evals-tutorial/results/

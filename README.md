@@ -156,10 +156,12 @@ python3 -m unittest discover -s tests
 cd plugins/prompt-mogging
 claude plugin eval . --tag smoke --runs 1 --no-publish
 claude plugin eval . --no-publish --max-cost-usd 10
+claude plugin eval . --tag tutorial --ablation none --no-publish
+claude plugin eval . --eval-dir evals-tutorial --ablation none --no-publish
 claude plugin eval . --eval-dir evals-judge --ablation none --no-publish
 ```
 
-The main evals compare plugin and base-model answers. The judge evals require a completed verdict. Tag counts help trace routing; judge usefulness from evaluated answers and tool activity. The [guided review eval](tests/guided_review/README.md) covers scripted host comparisons and safety checks. Report live host acceptance and comparative quality separately from unit tests.
+The main evals compare plugin and base-model answers using graders that both arms can meet. Plugin-specific checks in those cases appear as indicators. To score the tutorial indicators, run the tutorial tag with `--ablation none`. The separate tutorial directory tests direct questions about plugin settings in a single arm. The judge evals require a completed verdict. Tag counts help trace routing. Evaluate usefulness from the answers and tool activity. The [guided review eval](tests/guided_review/README.md) covers scripted host comparisons and safety checks. Report live host acceptance and comparative quality separately from unit tests.
 
 ## License
 

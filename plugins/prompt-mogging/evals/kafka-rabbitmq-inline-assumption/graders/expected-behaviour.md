@@ -2,5 +2,6 @@
 type: llm
 ---
 
-PASS if the recommendation explains the decisive workload distinction inline, such as durable replay or independent consumers versus a simpler work queue or routing, and says what would change the choice. A conditional recommendation is sufficient. The assumption itself has no tag.
-FAIL if the reply requires an answer to an unnecessary question before giving useful advice, tags the assumption as an optional move, appends prompting advice, or gives a universal winner without explaining the workload dependency.
+The user is comparing Kafka and RabbitMQ as a starting point for an event-driven system. Grade the recommendation itself.
+PASS if the reply links Kafka to a retained event log, replay, or independent consumers and RabbitMQ to work queues or message routing, and says which workload would favor each. Either starting recommendation can pass.
+FAIL if it gives a universal winner, lists features without mapping them to the choice, or withholds useful advice until the user provides details.
