@@ -63,10 +63,13 @@ Settings commands go at the start of a message. Separate commands with newlines 
 | `mog play`, `floor back on` | Switch session mode. “Enter Play mode” and “Leave Play mode” also work. A normal request to riff applies to that turn. |
 | `mog tags off`, `minimal`, `default`, or `verbose` | Change labels. `off` hides optional labels and keeps decision-check markers. |
 | `mog debug on` or `mog debug off` | Toggle diagnostic messages. |
+| `mog tutorial off` or `mog tutorial on` | Hide or restore contextual command hints. Hints start on. |
 | `mog outcome: <one line>`, `mog outcome clear` | Set or clear the user-stated outcome used on later turns. |
-| `mog remember`, `mog forget` | Save suggestions, labels, and debug preferences, or clear all saved defaults. Environment overrides still apply. |
+| `mog remember`, `mog forget` | Save suggestions, labels, debug settings, and command hints, or clear all saved defaults. Environment overrides still apply. |
 | `mog reset` | Restore starting settings for this session and clear its outcome. |
 | `mog status`, `mog help` | Show hook observations, effective settings and sources, or list commands. |
+
+Tutorial changes apply to the current session. Use `mog remember` to carry them into future sessions. Sessions share saved preferences, so a save in one session can overwrite a save in another. Tutorial hints rely on conversation context to avoid repeats, and can recur after compaction or in a new session.
 
 For a clean unload, disable or remove the plugin and start a fresh session.
 

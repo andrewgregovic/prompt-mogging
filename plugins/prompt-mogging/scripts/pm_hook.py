@@ -51,6 +51,7 @@ DEFAULTS = {
     "tags": "default",
     "debug": "off",
     "judge": "off",
+    "tutorial": "on",
 }
 SETTING_KEYS = tuple(DEFAULTS)
 CHOICES = {
@@ -59,6 +60,7 @@ CHOICES = {
     "tags": {"off", "minimal", "default", "verbose"},
     "debug": {"on", "off"},
     "judge": {"on", "off"},
+    "tutorial": {"on", "off"},
 }
 
 # --------------------------------------------------------------------------
@@ -77,6 +79,7 @@ _SP = r"[ \t]+"
 
 CLAUSES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(rf"{_PREFIX}{_SP}debug{_SP}(on|off){_END}", _FLAGS), "debug"),
+    (re.compile(rf"{_PREFIX}{_SP}tutorial{_SP}(on|off){_END}", _FLAGS), "tutorial"),
     (re.compile(rf"{_PREFIX}{_SP}judge{_SP}(on|off|remember|forget){_END}", _FLAGS), "judge"),
     (
         re.compile(
@@ -392,6 +395,7 @@ Use plain language for reviews and verification.
 - mog on / mog off / mog chill — suggestions; decision checks stay enabled
 - mog play / floor back on — switch session mode
 - mog tags off|minimal|default|verbose / mog debug on|off — labels and diagnostics
+- mog tutorial off / mog tutorial on — hide or restore command hints
 - mog judge on|off — extra review for this session
 - mog judge remember / mog judge forget — save or clear judge opt-in for new sessions
 - mog outcome: <one line> / mog outcome clear — set or clear the stated outcome
@@ -462,6 +466,7 @@ def status_text(state: dict, host: str) -> str:
         f"Settings: {settings}",
         "Saved defaults: " + (", ".join(f"{k}={v}" for k, v in sorted(saved.items())) or "none"),
         "Stated outcome: " + describe_outcome(state),
+        "Use mog tutorial off to hide command hints, or mog tutorial on to restore them.",
     ]
     if state["judge"] == "on":
         lines.append("Judge scope: " + judge_scope(host))
@@ -471,11 +476,15 @@ def status_text(state: dict, host: str) -> str:
     return "\n".join(lines)
 
 
-def apply_controls(state: dict, actions: list[tuple[str, str]], host: str) -> tuple[list[str], set[str]]:
+def apply_controls(
+    state: dict, actions: list[tuple[str, str]], host: str, *, show_tutorial_hints: bool,
+) -> tuple[list[str], set[str]]:
     acks: list[str] = []
     flags: set[str] = set()
     initial_mode = state["mode"]
+    initial_optional = state["optional"]
     mode_requested = False
+    offer_tutorial_exit = False
     for kind, value in actions:
         if kind in {"on", "off", "chill"}:
             set_setting(state, "optional", kind)
@@ -486,6 +495,9 @@ def apply_controls(state: dict, actions: list[tuple[str, str]], host: str) -> tu
         elif kind in {"debug", "tags"}:
             set_setting(state, kind, value)
             acks.append(f"{kind.capitalize()} set to {value}.")
+        elif kind == "tutorial":
+            set_setting(state, kind, value)
+            acks.append(f"Command hints {value} for this session.")
         elif kind == "judge":
             if value in {"remember", "forget"}:
                 prefs = saved_prefs()
@@ -509,15 +521,19 @@ def apply_controls(state: dict, actions: list[tuple[str, str]], host: str) -> tu
                     acks.append("Judge off for this session.")
         elif kind == "remember":
             prefs = saved_prefs()
-            prefs.update({key: state[key] for key in SETTING_KEYS if key not in {"mode", "judge"}})
+            updates = {key: state[key] for key in SETTING_KEYS if key not in {"mode", "judge"}}
+            if state["tutorial"] == "on" and any(prefs.get(key) != setting for key, setting in updates.items()):
+                offer_tutorial_exit = True
+            prefs.update(updates)
             save_prefs(prefs)
-            acks.append("Saved suggestions, labels, and debug settings for new sessions.")
+            acks.append("Saved suggestions, labels, debug settings, and command hints for new sessions.")
         elif kind == "forget":
             try:
                 _prefs_path().unlink(missing_ok=True)
             except OSError:
                 acks.append("Could not clear saved defaults.")
             else:
+                offer_tutorial_exit = False
                 acks.append("Saved defaults cleared. Environment overrides still apply in new sessions.")
         elif kind == "reset":
             state.update(fresh_state())
@@ -547,6 +563,14 @@ def apply_controls(state: dict, actions: list[tuple[str, str]], host: str) -> tu
         acks.append(status_text(state, host))
     if "help" in flags:
         acks.append(HELP_TEXT)
+    if show_tutorial_hints and state["tutorial"] == "on" and flags.isdisjoint({"status", "help", "why_silent"}):
+        if (
+            initial_optional != "off" and state["optional"] == "off"
+            and ("off", "") in actions and saved_prefs().get("optional") != "off"
+        ):
+            acks.append("Use mog remember to save this preference for future sessions.")
+        elif offer_tutorial_exit:
+            acks.append("If you no longer need command hints, use mog tutorial off, then mog remember to save that preference.")
     return acks, flags
 
 
@@ -595,6 +619,13 @@ def state_note(state: dict, host: str, flags: set[str] | None = None, applied: l
         lines.append("Optional moves are off. The honest floor still applies.")
     elif state["optional"] == "chill":
         lines.append("Chill: at most one gentle optional nudge. Floor points still apply, delivered softly.")
+    if state["tutorial"] == "off" or state["optional"] == "off":
+        lines.append("Omit unsolicited command hints, including commands in Play offers. Answer direct control questions.")
+    else:
+        lines.append(
+            "Tutorial: if the user explicitly wants fewer optional suggestions or reviews, briefly name mog chill. "
+            "If they want them to stop, name mog off. Say decision checks stay enabled and continue the task."
+        )
     if state["debug"] == "on":
         lines.append("Debug is on: add one [pm-debug] line after any visible PM activation.")
     if "why_silent" in flags:
@@ -855,7 +886,7 @@ def on_session_start(event: dict, host: str) -> dict:
 _NEAR_MISS = re.compile(
     rf"{_LEADING_BLANK_LINES.pattern}(?:(?:mog){_SP}[\w-]+[.!?]?[ \t]*$"
     rf"|(?:mog|prompt[ _-]?mogging){_SP}(?:on|off|chill|play|rigor|status|help|remember|"
-    rf"forget|reset|tags|debug|judge|outcome)\b)",
+    rf"forget|reset|tags|debug|tutorial|judge|outcome)\b)",
     re.IGNORECASE,
 )
 NEAR_MISS_TEXT = (
@@ -875,7 +906,8 @@ def on_prompt(event: dict, host: str) -> dict | None:
     state.pop("last_prompt", None)
     proposal = state.pop("outcome_proposal", "")
     actions, rest = parse_controls(prompt)
-    acks, flags = apply_controls(state, actions, host)
+    controls_only = bool(actions) and not rest.strip()
+    acks, flags = apply_controls(state, actions, host, show_tutorial_hints=controls_only)
     if not any(kind == "outcome" for kind, _ in actions):
         stated = user_outcome(rest, proposal)
         if stated:
@@ -884,7 +916,6 @@ def on_prompt(event: dict, host: str) -> dict | None:
     if not actions and _NEAR_MISS.match(prompt):
         flags.add("near_miss")
 
-    controls_only = bool(actions) and not rest.strip()
     if controls_only:
         state["turn"]["control"] = True
     if state["judge"] == "on" and not controls_only:
