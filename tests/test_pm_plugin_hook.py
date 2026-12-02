@@ -411,6 +411,22 @@ class HookProcessTests(unittest.TestCase):
         self.submit("> Change our goal to broad acquisition.")
         self.assertEqual(self.state()["outcome"]["text"], goal)
 
+    def test_descriptive_sentences_are_not_goals(self):
+        for text in (
+            "The outcome is a 500 error when I POST to /orders",
+            "The goal is unclear to me",
+            "The objective is defined in section 2",
+            "Our outcome is still uncertain",
+            "My outcome is a failing build",
+        ):
+            with self.subTest(text=text):
+                self.submit(text)
+                self.assertNotIn("outcome", self.state())
+        self.submit("Set the goal to a board-ready churn plan.")
+        self.assertEqual(self.state()["outcome"]["text"], "a board-ready churn plan")
+        self.submit("My objective is now a one-page summary for the CFO")
+        self.assertEqual(self.state()["outcome"]["text"], "a one-page summary for the CFO")
+
     def test_legacy_reply_outcome_is_not_authoritative(self):
         self.submit("Start a session.")
         path = self.data / "sessions/s1.json"
@@ -708,6 +724,19 @@ class HookProcessTests(unittest.TestCase):
         self.stop("[pm-outcome] Discount all accounts\n\nYes, launch it.", **env)
         self.assertEqual(self.state()["outcome"]["text"], "Protect margin")
         self.assertNotIn("No users or prototype yet", json.dumps(self.state()))
+
+    def test_judge_flagged_reply_keeps_its_outcome_proposal(self):
+        env = {"PM_JUDGE": "on", "PM_JUDGE_CMD": self.fake_judge(self.FLAGGING_JUDGE)}
+        self.submit("Should I launch next week?", **env)
+        output = self.stop(f"[pm-outcome] {self.OUTCOME}\n\nIs that your goal? Yes, launch it.", **env)
+        self.assertIn(self.EXPECTED_NOTE, self.context(output))
+        self.assertEqual(self.state()["outcome_proposal"], self.OUTCOME)
+        # The continuation answers the judge without repeating the marker.
+        self.stop("[pm-nopill] Not yet: run the pilot first.", active=True, **env)
+        self.assertEqual(self.state()["outcome_proposal"], self.OUTCOME)
+        self.assertTrue(self.state()["turn"]["closed"])
+        note = self.context(self.submit("Yes, that's our goal.", **env))
+        self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", note)
 
     def test_judge_prompt_has_no_outcome_block_without_an_outcome(self):
         cmd = self.fake_judge(

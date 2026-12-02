@@ -135,3 +135,48 @@ class ReviewerTraceTests(unittest.TestCase):
         )
         self.assertTrue(all(not item["review_activity"] for item in cases))
         self.assertTrue(all(eval_runner.run_failed(item) for item in cases))
+
+
+class ClaudeIsolationTests(unittest.TestCase):
+    def test_claude_runs_skip_user_settings_and_mcp_servers(self):
+        stream = '{"type": "result", "session_id": "s1", "result": "Hold today."}\n'
+        with patch.object(eval_runner, "cli", return_value=stream) as cli:
+            for package in (None, Path("/tmp/pkg")):
+                with self.subTest(package=package):
+                    eval_runner.host_turn("claude", "model-x", package, {}, Path("/tmp"), None, "Hi")
+                    args = cli.call_args.args[0]
+                    self.assertEqual(args[args.index("--setting-sources") + 1], "project,local")
+                    self.assertIn("--strict-mcp-config", args)
+
+    def test_plugin_arms_keep_state_in_the_case_folder(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            packages = eval_runner.prepare_arms(Path(temp), ["guided", "guided-clarify"], eval_runner.BASELINE)
+            for arm in ("guided", "guided-clarify"):
+                hooks = packages[arm] / "plugins" / "prompt-mogging" / "hooks" / "hooks.json"
+                commands = [
+                    hook["command"]
+                    for groups in json.loads(hooks.read_text())["hooks"].values()
+                    for group in groups for hook in group["hooks"]
+                ]
+                with self.subTest(arm=arm):
+                    self.assertTrue(commands)
+                    self.assertTrue(all("--data-dir" not in command for command in commands))
+                    self.assertTrue(all("pm_hook.py" in command for command in commands))
+        source = json.loads((eval_runner.PLUGIN / "hooks" / "hooks.json").read_text())
+        self.assertIn(eval_runner.CLAUDE_DATA_ARG, source["hooks"]["Stop"][0]["hooks"][0]["command"])
+
+    def test_isolation_fails_loudly_if_the_hook_format_changes(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp)
+            (plugin / "hooks").mkdir()
+            (plugin / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"Stop": [
+                {"hooks": [{"type": "command", "command": "python3 hook.py --data-dir /elsewhere"}]}
+            ]}}))
+            with self.assertRaises(ValueError):
+                eval_runner.use_case_state(plugin)

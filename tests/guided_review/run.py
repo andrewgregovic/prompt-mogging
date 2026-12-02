@@ -69,6 +69,31 @@ def load_cases():
     return raw
 
 
+CLAUDE_DATA_ARG = ' --data-dir "${CLAUDE_PLUGIN_DATA}"'
+
+
+def use_case_state(plugin):
+    """Point the Claude hooks at the case's PM_DATA_DIR.
+
+    With --data-dir "${CLAUDE_PLUGIN_DATA}", every case would share the plugin's
+    real data folder, including saved preferences and a saved judge opt-in.
+    Without it, the hook falls back to the PM_DATA_DIR that run_case sets.
+    """
+    path = plugin / "hooks" / "hooks.json"
+    config = json.loads(path.read_text())
+    changed = 0
+    for groups in config.get("hooks", {}).values():
+        for group in groups:
+            for hook in group.get("hooks", []):
+                command = hook.get("command", "")
+                if CLAUDE_DATA_ARG in command:
+                    hook["command"] = command.replace(CLAUDE_DATA_ARG, "")
+                    changed += 1
+    if not changed:
+        raise ValueError(f"No Claude data folder argument to replace in {path}")
+    path.write_text(json.dumps(config, indent=2) + "\n")
+
+
 def prepare_arms(directory, selected, baseline):
     packages = {"base": None}
     if "current" in selected:
@@ -84,6 +109,7 @@ def prepare_arms(directory, selected, baseline):
                 if not (member.isfile() or member.isdir()) or ".." in Path(member.name).parts:
                     raise ValueError(f"Unexpected baseline archive member: {member.name}")
             tar.extractall(target)
+        use_case_state(target / "plugins" / "prompt-mogging")
         packages["current"] = target
     for arm in ("guided", "guided-clarify"):
         if arm not in selected:
@@ -92,6 +118,7 @@ def prepare_arms(directory, selected, baseline):
         plugin = package / "plugins" / "prompt-mogging"
         shutil.copytree(PLUGIN, plugin, ignore=shutil.ignore_patterns("evals", "evals-judge", "__pycache__"))
         shutil.copytree(ROOT / ".agents" / "plugins", package / ".agents" / "plugins")
+        use_case_state(plugin)
         if arm == "guided":
             target = plugin / SKILL
             skill = target.read_text().replace(
@@ -152,7 +179,12 @@ def host_turn(host, model, package, env, workspace, thread, prompt):
             command += ["resume", thread]
         decode = decode_codex
     else:
+        # Skip user settings, which enable installed plugins (possibly Prompt
+        # Mogging itself) and user hooks, and skip MCP servers from any config.
+        # Otherwise the no-plugin arm isn't plugin-free, and plugin arms can load
+        # the plugin twice.
         command = ["claude", "-p", "--verbose", "--output-format", "stream-json", "--model", model,
+                   "--setting-sources", "project,local", "--strict-mcp-config",
                    "--disallowedTools", "Bash,Edit,Write,WebFetch,WebSearch"]
         if package:
             command += ["--plugin-dir", str(package / "plugins" / "prompt-mogging")]

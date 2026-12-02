@@ -165,9 +165,13 @@ def clean_outcome(text: object) -> str:
     return text
 
 
+# A goal statement must be the user's own: "our/my goal is", or an explicit
+# instruction to set or change it. "The outcome is a 500 error" or "the goal is
+# unclear" describe something else, so neither "the ... is" nor "outcome is"
+# counts.
 _NATURAL_OUTCOME = re.compile(
     r"(?:(?:please )?(?:set|change|update|switch) (?:the|our|my|this) (?:goal|outcome|objective) to"
-    r"|(?:our|my|the) (?:goal|outcome|objective) is(?: now)?) (.+)",
+    r"|(?:our|my) (?:goal|objective) is(?: now)?) (.+)",
     re.IGNORECASE,
 )
 _OUTCOME_ASSENT = re.compile(
@@ -1044,12 +1048,15 @@ def on_stop(event: dict, host: str) -> dict | None:
     elif state["judge"] == "on" and active:
         notes.append("judge: skipped (already continuing after a judge note)")
 
+    # Keep a proposal even when the judge flags this reply. The continuation's
+    # Stop sees only the follow-up, which rarely repeats the marker, and finding
+    # no marker there leaves this proposal in place.
+    confirmed = current_outcome(state)
+    proposal = reply_outcome(reply)
+    if proposal and (not confirmed or proposal != confirmed["text"]):
+        state["outcome_proposal"] = proposal
+        notes.append("outcome proposed; awaiting user confirmation")
     if not output:
-        confirmed = current_outcome(state)
-        proposal = reply_outcome(reply)
-        if proposal and (not confirmed or proposal != confirmed["text"]):
-            state["outcome_proposal"] = proposal
-            notes.append("outcome proposed; awaiting user confirmation")
         close_turn(state)
 
     save_state(session_id, state)
