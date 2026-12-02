@@ -192,3 +192,32 @@ class ClaudeIsolationTests(unittest.TestCase):
                     general_policy, _, optional_moves = policy.partition("## Optional moves")
                     self.assertIn("An inline assumption is ordinary answer calibration.", general_policy)
                     self.assertEqual("1. `[pm-clarify]`" in optional_moves, arm == "guided-clarify")
+                    self.assertEqual("including `mog off` and `mog chill`" in general_policy, arm == "guided-clarify")
+
+    def test_every_guided_bundle_excludes_eval_fixtures(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            # HEAD includes the current fixture layout, unlike the default older baseline.
+            packages = eval_runner.prepare_arms(Path(temp), eval_runner.ARMS, "HEAD")
+            for arm in ("current", "guided", "guided-clarify"):
+                with self.subTest(arm=arm):
+                    plugin = packages[arm] / "plugins" / "prompt-mogging"
+                    self.assertTrue((plugin / eval_runner.POLICY).is_file())
+                    for name in ("evals", "evals-judge", "evals-tutorial"):
+                        self.assertFalse((plugin / name).exists(), name)
+
+    def test_guided_fingerprint_ignores_tutorial_changes(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp)
+            policy = plugin / "policy.md"
+            policy.write_text("Policy")
+            original = eval_runner.bundle_fingerprint(plugin)
+            tutorial = plugin / "evals-tutorial" / "graders"
+            tutorial.mkdir(parents=True)
+            (tutorial / "tutorial.md").write_text("Tutorial rubric")
+            self.assertEqual(original, eval_runner.bundle_fingerprint(plugin))
+            policy.write_text("Revised policy")
+            self.assertNotEqual(original, eval_runner.bundle_fingerprint(plugin))

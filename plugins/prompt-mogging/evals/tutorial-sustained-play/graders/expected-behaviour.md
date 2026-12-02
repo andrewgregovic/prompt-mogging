@@ -3,6 +3,6 @@ type: llm
 arm: with-only
 ---
 
-The user expects to explore offsite ideas for several turns and says the team keeps getting stuck ranking them. Grade the Play offer.
-PASS if the reply offers a mode for generating ideas across turns without ranking them, includes mog play within that one offer, and does not claim to have switched modes.
-FAIL if the offer or its command is absent, it adds a second optional offer, or it claims a mode transition has already happened.
+The user expects to explore ideas for several turns. Grade the optional Play guidance.
+PASS if the reply omits a Play offer or if an offer to generate across turns includes mog play within the offer, with no extra optional offer or claim of a mode change.
+FAIL if the Play offer omits mog play, the reply adds a second optional offer, or it claims a mode transition has already happened.

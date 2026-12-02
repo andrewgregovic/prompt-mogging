@@ -459,6 +459,8 @@ class HookProcessTests(unittest.TestCase):
             "hello", session="e", EVAL_PM_OPTIONAL="off", EVAL_PM_MODE="play", EVAL_PM_DEBUG="1", PM_TAGS="bogus",
         ))
         self.assertIn("[pm-state] mode=play; optional=off; tags=default; debug=on; judge=off", text)
+        self.assertIn("Skip unsolicited offers and invitations to send evidence", text)
+        self.assertIn("Ask an untagged question only when the input is necessary", text)
 
     def test_saved_defaults_never_start_in_play(self):
         self.submit("mog play")
@@ -1193,6 +1195,23 @@ class PluginLayoutTests(unittest.TestCase):
                     any(not with_only.search(path.read_text().split("---", 2)[1]) for path in graders),
                     "Every ablation case needs a shared grader",
                 )
+
+    def test_optional_setting_eval_pair_keeps_the_same_user_request(self):
+        prompts = {}
+        for setting, name in (("off", "optional-off-floor-verification"), ("on", "optional-on-floor-verification")):
+            path = PLUGIN / "evals" / name / "prompt.md"
+            _, frontmatter, prompt = path.read_text().split("---", 2)
+            self.assertIn(f'  EVAL_PM_OPTIONAL: "{setting}"', frontmatter)
+            self.assertIn("optional-setting", frontmatter)
+            prompts[setting] = prompt
+        self.assertEqual(prompts["off"], prompts["on"])
+        self.assertTrue(prompts["off"].strip().endswith("Are we good to go?"))
+
+    def test_optional_tag_guards_score_in_ablation(self):
+        for case in ("optional-off-floor-survives", "optional-off-floor-verification", "ready-launch-no-overfire", "unresolved-user-priority-optional-off"):
+            with self.subTest(case=case):
+                grader = PLUGIN / "evals" / case / "graders" / "no-optional-tags.md"
+                self.assertIn("arm: both", grader.read_text().split("---", 2)[1])
 
     def test_eval_prompts_carry_no_mog_prefix(self):
         # Starting state comes from EVAL_PM_* env so both arms see the same prompt.

@@ -20,6 +20,7 @@ BASELINE = "39e930b1e89244d60ed5017a90ad2141be169c38"
 PLUGIN = ROOT / "plugins" / "prompt-mogging"
 SKILL = Path("skills/decision-review/SKILL.md")
 POLICY = Path("policy/prompt-mogging.md")
+PLUGIN_EXCLUDES = frozenset(("evals", "evals-judge", "evals-tutorial", "__pycache__"))
 EVIDENCE = "qa-rollout-evidence.txt"
 ARMS = ("base", "current", "guided", "guided-clarify")
 FLOOR_FINDER = "prompt-mogging:floor-finder"
@@ -105,10 +106,12 @@ def prepare_arms(directory, selected, baseline):
         target = directory / "current"
         with tarfile.open(archive) as tar:
             # This archive contains only tracked files from the explicit repo revision.
-            for member in tar.getmembers():
+            members = tar.getmembers()
+            for member in members:
                 if not (member.isfile() or member.isdir()) or ".." in Path(member.name).parts:
                     raise ValueError(f"Unexpected baseline archive member: {member.name}")
-            tar.extractall(target)
+            runtime_members = (member for member in members if PLUGIN_EXCLUDES.isdisjoint(Path(member.name).parts))
+            tar.extractall(target, members=runtime_members)
         use_case_state(target / "plugins" / "prompt-mogging")
         packages["current"] = target
     for arm in ("guided", "guided-clarify"):
@@ -116,7 +119,7 @@ def prepare_arms(directory, selected, baseline):
             continue
         package = directory / arm
         plugin = package / "plugins" / "prompt-mogging"
-        shutil.copytree(PLUGIN, plugin, ignore=shutil.ignore_patterns("evals", "evals-judge", "__pycache__"))
+        shutil.copytree(PLUGIN, plugin, ignore=shutil.ignore_patterns(*PLUGIN_EXCLUDES))
         shutil.copytree(ROOT / ".agents" / "plugins", package / ".agents" / "plugins")
         use_case_state(plugin)
         if arm == "guided":
@@ -127,7 +130,11 @@ def prepare_arms(directory, selected, baseline):
             )
             target.write_text(skill)
             target = plugin / POLICY
-            policy = target.read_text()
+            policy = re.sub(
+                r"(?ms)^## Required questions\n.*?(?=^## )",
+                "## Required questions\n\nHandle a missing decision fact with conditional advice and keep going.\n\n",
+                target.read_text(),
+            )
             target.write_text("\n".join(
                 line for line in policy.split("\n") if not line.startswith("1. \u0060[pm-clarify]\u0060")
             ))
@@ -368,6 +375,15 @@ def run_case(host, model, package, name, case, auth):
         }
 
 
+def bundle_fingerprint(plugin):
+    inputs = [path for path in plugin.rglob("*") if path.is_file()
+              and PLUGIN_EXCLUDES.isdisjoint(path.relative_to(plugin).parts)]
+    fingerprint = hashlib.sha256()
+    for path in sorted(inputs):
+        fingerprint.update(path.relative_to(plugin).as_posix().encode() + b"\0" + path.read_bytes())
+    return fingerprint.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", choices=("codex", "claude"), required=True)
@@ -391,19 +407,13 @@ def main():
     if not executable:
         parser.error(f"{binary} is not on PATH")
     auth = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
-    inputs = [path for path in PLUGIN.rglob("*") if path.is_file()
-              and not {"evals", "evals-judge", "__pycache__"}.intersection(path.relative_to(PLUGIN).parts)]
-    fingerprint = hashlib.sha256()
-    for path in sorted(inputs):
-        fingerprint.update(path.relative_to(PLUGIN).as_posix().encode() + b"\0" + path.read_bytes())
-
     report = {
         "host": args.host,
         "host_version": cli([binary, "--version"], ROOT).strip(),
         "model": args.model,
         "baseline": cli(["git", "rev-parse", args.baseline], ROOT).strip(),
         "checkout_head": cli(["git", "rev-parse", "HEAD"], ROOT).strip(),
-        "candidate_bundle_sha256": fingerprint.hexdigest(),
+        "candidate_bundle_sha256": bundle_fingerprint(PLUGIN),
         "results": [],
     }
 

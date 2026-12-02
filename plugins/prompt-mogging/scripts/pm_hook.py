@@ -625,7 +625,12 @@ def state_note(state: dict, host: str, flags: set[str] | None = None, applied: l
             "question gets a clearly separate rigor section."
         )
     if state["optional"] == "off":
-        lines.append("Optional moves are off. The honest floor still applies.")
+        lines.append(
+            "Optional moves are off. The honest floor still applies. "
+            "Give a hold pending evidence when that answers the decision. "
+            "Skip unsolicited offers and invitations to send evidence for a check the user did not request. "
+            "Ask an untagged question only when the input is necessary to fulfill the user's request."
+        )
     elif state["optional"] == "chill":
         lines.append("Chill: at most one gentle optional nudge. Floor points still apply, delivered softly.")
     if state["tutorial"] == "off" or state["optional"] == "off":
