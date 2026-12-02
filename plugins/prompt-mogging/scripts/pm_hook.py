@@ -5,7 +5,8 @@ One script handles the main session hooks:
 
 - SessionStart: starts or restores per-session state and injects the policy
   text on both hosts. This is the only delivery path, so headless runs and
-  evals get the policy the same way interactive sessions do.
+  evals get the policy the same way interactive sessions do. Claude Code runs
+  a second SessionStart hook, with --policy-rest, for the rest of the policy.
 - UserPromptSubmit: parses leading `mog ...` controls into state, answers
   pure-control messages, and adds a short `[pm-state]` note to every turn.
 - Stop: records the user's stated outcome from a `[pm-outcome]` line and, when the user
@@ -37,6 +38,10 @@ from pathlib import Path
 VERSION = "0.4.0"
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 POLICY_FILE = PLUGIN_ROOT / "policy" / "prompt-mogging.md"
+# Claude Code replaces hook context over 10,000 characters with a short preview.
+# Each hook's text is measured on its own, so the policy is sent in two parts.
+CLAUDE_CONTEXT_LIMIT = 10_000
+POLICY_SPLIT = "\n## Optional moves\n"
 
 HOSTS = ("claude-code", "codex")
 CHILD_ENV = "PM_JUDGE_CHILD"
@@ -660,6 +665,13 @@ def policy_text() -> str:
     return text.strip()
 
 
+def policy_parts(policy: str) -> tuple[str, str]:
+    head, heading, rest = policy.partition(POLICY_SPLIT)
+    if not heading:
+        return policy, ""
+    return head.strip(), f"# Prompt Mogging policy, continued\n{heading}{rest}".strip()
+
+
 def _label(kind: str, value: str) -> str:
     return f"{kind} {value}".strip() if value else kind
 
@@ -884,12 +896,22 @@ def on_session_start(event: dict, host: str) -> dict:
     else:
         delivery.pop("policy", None)
     save_state(session_id, state)
+    if host == "claude-code":
+        policy = policy_parts(policy)[0]
     return {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": "\n\n".join(part for part in (policy, state_note(state, host)) if part),
         }
     }
+
+
+def on_policy_rest(event: dict, host: str) -> dict | None:
+    """Emit the rest of the policy. Hooks can run in parallel, so leave session state alone."""
+    rest = policy_parts(policy_text())[1]
+    if event.get("hook_event_name") != "SessionStart" or host != "claude-code" or not rest:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": rest}}
 
 
 _NEAR_MISS = re.compile(
@@ -1119,6 +1141,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", choices=HOSTS, default="claude-code")
     parser.add_argument("--data-dir", default="", help="State folder; empty falls back to the environment")
+    parser.add_argument("--policy-rest", action="store_true", help="Only emit the rest of the startup policy")
     args = parser.parse_args(argv)
     if args.data_dir.strip() and "$" not in args.data_dir:
         os.environ["PM_DATA_DIR"] = args.data_dir
@@ -1131,7 +1154,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not isinstance(event, dict):
         return 0
-    handler = HANDLERS.get(event.get("hook_event_name"))
+    handler = on_policy_rest if args.policy_rest else HANDLERS.get(event.get("hook_event_name"))
     if handler is None:
         return 0
     try:
