@@ -1,6 +1,6 @@
 # Guided review evaluation
 
-Run from the repository root with an authenticated host CLI. Use an exact model ID. This sends only the synthetic cases and creates disposable workspaces. On Codex, hook trust is scoped to the disposable profile and the bundle being tested. Run this suite from a checkout whose code you have reviewed.
+Run from the repository root with an authenticated host CLI. Use an exact model ID. This sends only the synthetic cases and creates disposable workspaces. Claude runs load only project and local settings, with `--strict-mcp-config`, so your installed plugins, user hooks and MCP servers stay out of every arm. Each case keeps plugin state in its own folder, not the shared plugin data folder. Your user-level instructions may still load. On Codex, hook trust is scoped to the disposable profile and the bundle being tested. Run this suite from a checkout whose code you have reviewed.
 
 ```sh
 python3 tests/guided_review/run.py --host codex --model gpt-6.2-sol --report /tmp/pm-codex.json
