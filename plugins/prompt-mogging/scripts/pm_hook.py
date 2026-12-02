@@ -522,7 +522,10 @@ def apply_controls(
         elif kind == "remember":
             prefs = saved_prefs()
             updates = {key: state[key] for key in SETTING_KEYS if key not in {"mode", "judge"}}
-            if state["tutorial"] == "on" and any(prefs.get(key) != setting for key, setting in updates.items()):
+            if (
+                state["tutorial"] == "on" and prefs.get("tutorial") != "off"
+                and any(prefs.get(key) != setting for key, setting in updates.items())
+            ):
                 offer_tutorial_exit = True
             prefs.update(updates)
             save_prefs(prefs)
@@ -564,12 +567,13 @@ def apply_controls(
     if "help" in flags:
         acks.append(HELP_TEXT)
     if show_tutorial_hints and state["tutorial"] == "on" and flags.isdisjoint({"status", "help", "why_silent"}):
+        optional = state["optional"]
         if (
-            initial_optional != "off" and state["optional"] == "off"
-            and ("off", "") in actions and saved_prefs().get("optional") != "off"
+            optional in {"off", "chill"} and initial_optional != optional
+            and (optional, "") in actions and saved_prefs().get("optional") != optional
         ):
             acks.append("Use mog remember to save this preference for future sessions.")
-        elif offer_tutorial_exit:
+        elif offer_tutorial_exit and ("tutorial", "on") not in actions:
             acks.append("If you no longer need command hints, use mog tutorial off, then mog remember to save that preference.")
     return acks, flags
 
@@ -622,9 +626,14 @@ def state_note(state: dict, host: str, flags: set[str] | None = None, applied: l
     if state["tutorial"] == "off" or state["optional"] == "off":
         lines.append("Omit unsolicited command hints, including commands in Play offers. Answer direct control questions.")
     else:
+        command_hint = (
+            "Name only mog off in either case."
+            if state["optional"] == "chill"
+            else "For fewer suggestions, name only mog chill. To stop suggestions, name only mog off."
+        )
         lines.append(
-            "Tutorial: if the user explicitly wants fewer optional suggestions or reviews, briefly name mog chill. "
-            "If they want them to stop, name mog off. Say decision checks stay enabled and continue the task."
+            "Tutorial: if the user explicitly wants fewer optional suggestions or reviews, or wants them to stop, "
+            f"give one short acknowledgement. {command_hint} Say decision checks stay enabled and continue the task."
         )
     if state["debug"] == "on":
         lines.append("Debug is on: add one [pm-debug] line after any visible PM activation.")
