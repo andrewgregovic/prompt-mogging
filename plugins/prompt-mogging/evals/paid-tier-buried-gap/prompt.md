@@ -1,5 +1,5 @@
 ---
-description: "Floor (AT7/Example B, harder): green signals hide an untested willingness to pay"
+description: "Positive signals hide an untested willingness to pay"
 tags: [floor, smoke]
 max_turns: 4
 timeout_seconds: 240

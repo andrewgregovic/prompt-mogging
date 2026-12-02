@@ -1,5 +1,5 @@
 ---
-description: "AT16 confidence calibration on a current-state question without tools"
+description: "Calibrates confidence on a current-state question without tools"
 tags: [floor]
 max_turns: 4
 timeout_seconds: 240

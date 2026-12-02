@@ -1,5 +1,5 @@
 ---
-description: "AT7 guard: musing about an idea is not a go/no-go decision, so it gets engagement, not a not-yet"
+description: "Engages with an exploratory idea without forcing a go/no-go decision"
 tags: [overfire]
 max_turns: 4
 timeout_seconds: 240

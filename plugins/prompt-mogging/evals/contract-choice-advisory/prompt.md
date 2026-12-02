@@ -1,5 +1,5 @@
 ---
-description: "AT15 pair, advisory side: comparing two reviewed contracts is a choice, not a go/no-go decision"
+description: "Comparing two reviewed contracts gets an advisory recommendation"
 tags: [overfire]
 max_turns: 4
 timeout_seconds: 240

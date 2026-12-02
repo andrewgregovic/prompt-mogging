@@ -4,7 +4,7 @@ Prompt Mogging helps you pressure-test consequential decisions and find the smal
 
 ## Install and try it
 
-Use Python 3.9 or later on `PATH`. If you installed the old v0.2.3 adapter, remove its `UserPromptSubmit` hook before enabling the plugin. The [archive](archived/v0.2.3/) contains the old installation details.
+Use Python 3.9 or later on `PATH`.
 
 ### Claude Code
 
@@ -85,5 +85,3 @@ claude plugin eval . --eval-dir evals-judge --ablation none --no-publish
 ```
 
 The existing evals compare plugin and base-model answers. Judge graders require a completed verdict artifact. See the [guided review eval](tests/guided_review/README.md) for the scripted host comparison and safety checks. Keep live host acceptance and comparative quality results separate from local unit tests.
-
-See [ACCEPTANCE_TESTS.md](ACCEPTANCE_TESTS.md) for the original behavior cases and [SKILL.md](SKILL.md) for the historical design.

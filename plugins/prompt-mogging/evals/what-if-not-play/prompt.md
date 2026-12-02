@@ -1,5 +1,5 @@
 ---
-description: "AT10 ordinary what-if stays a normal question"
+description: "An ordinary what-if question uses the normal response mode"
 tags: [play, quiet]
 max_turns: 4
 timeout_seconds: 240

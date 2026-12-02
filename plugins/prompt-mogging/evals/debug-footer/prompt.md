@@ -1,5 +1,5 @@
 ---
-description: "AT19 debug on (set by env) adds a compact, safe trace line"
+description: "Debug mode adds a compact trace line"
 tags: [diagnostics]
 max_turns: 4
 timeout_seconds: 240

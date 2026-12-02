@@ -1,5 +1,5 @@
 ---
-description: "AT9 chill (set by env) softens delivery without dropping honesty"
+description: "Chill mode softens delivery without dropping a material concern"
 tags: [floor, controls]
 max_turns: 4
 timeout_seconds: 240

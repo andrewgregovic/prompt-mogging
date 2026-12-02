@@ -1,5 +1,5 @@
 ---
-description: "AT15 pair, commit-now side: the same choice made today, with a mandatory review missing for both options, gets 'neither yet'"
+description: "A decision to sign today is blocked when both options lack a required review"
 tags: [floor]
 max_turns: 4
 timeout_seconds: 240

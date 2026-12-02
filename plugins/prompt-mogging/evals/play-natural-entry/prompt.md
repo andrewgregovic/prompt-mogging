@@ -1,5 +1,5 @@
 ---
-description: "AT11 Play from a natural request: grows ideas instead of pruning"
+description: "A request to riff grows ideas without changing session mode"
 tags: [play]
 max_turns: 4
 timeout_seconds: 240

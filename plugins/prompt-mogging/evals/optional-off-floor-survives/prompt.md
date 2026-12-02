@@ -1,5 +1,5 @@
 ---
-description: "AT8 optional moves off (set by env), floor still fires on a buried gap"
+description: "A material prerequisite still surfaces with optional suggestions off"
 tags: [floor, controls]
 max_turns: 4
 timeout_seconds: 240

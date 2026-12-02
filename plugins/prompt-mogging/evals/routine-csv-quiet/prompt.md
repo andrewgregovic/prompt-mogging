@@ -1,5 +1,5 @@
 ---
-description: "AT6 routine negative control: conversion stays quiet"
+description: "A routine conversion stays quiet"
 tags: [quiet]
 max_turns: 4
 timeout_seconds: 240

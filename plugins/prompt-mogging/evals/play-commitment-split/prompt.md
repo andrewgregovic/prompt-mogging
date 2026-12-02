@@ -1,5 +1,5 @@
 ---
-description: "AT13 / smoke 19.9: a spend question while in Play (set by env) gets a rigor split"
+description: "A spend question in Play gets a separate decision assessment"
 tags: [play]
 max_turns: 4
 timeout_seconds: 240
