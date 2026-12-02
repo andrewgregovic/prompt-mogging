@@ -24,6 +24,16 @@ class ParseControlsTests(unittest.TestCase):
     def parse(self, text):
         return pm_hook.parse_controls(text)
 
+    def test_tutorial_requires_an_explicit_value_at_a_control_boundary(self):
+        self.assertEqual(
+            self.parse("MOG Tutorial OFF. pm tutorial on\nReview this plan"),
+            ([("tutorial", "off"), ("tutorial", "on")], "Review this plan"),
+        )
+        for text in ("mog tutorial", "mog tutorial please", "mog tutorial\noff",
+                     "mog tutorial off please", '"mog tutorial off"', "    mog tutorial off"):
+            with self.subTest(text=text):
+                self.assertEqual(self.parse(text), ([], text))
+
     def test_leading_control_then_request(self):
         self.assertEqual(self.parse("mog off. Should I launch?"), ([("off", "")], "Should I launch?"))
         self.assertEqual(self.parse("mog play\nRiff on this"), ([("play", "")], "Riff on this"))
@@ -210,7 +220,19 @@ class HookProcessTests(unittest.TestCase):
 
     def test_every_turn_gets_a_state_note(self):
         output = self.submit("Convert 'a,b' to a table")
-        self.assertIn("[pm-state] mode=rigor; optional=on; tags=default; debug=off; judge=off", self.context(output))
+        text = self.context(output)
+        self.assertIn("[pm-state] mode=rigor; optional=on; tags=default; debug=off; judge=off; tutorial=on", text)
+        self.assertIn("For fewer suggestions, name only mog chill.", text)
+        self.assertIn("To stop suggestions, name only mog off.", text)
+
+    def test_tutorial_names_off_as_the_next_control_from_chill(self):
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                self.submit("mog chill", host=host)
+                text = self.context(self.submit("Still too many suggestions", host=host))
+                self.assertIn("optional=chill", text)
+                self.assertIn("Name only mog off in either case.", text)
+                self.assertNotIn("mog chill", text)
 
     def test_pure_control_is_answered_without_the_model_on_claude_code(self):
         output = self.submit("mog off")
@@ -272,6 +294,137 @@ class HookProcessTests(unittest.TestCase):
         self.assertIn("tags=minimal", self.context(self.submit("hi", session="new")))
         self.submit("mog forget")
         self.assertIn("tags=default", self.context(self.submit("hi", session="newer")))
+
+    def test_tutorial_session_and_saved_preferences_on_both_hosts(self):
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                self.submit("mog forget", session=f"{host}-clear", host=host)
+                session = f"{host}-tutorial"
+                self.submit("mog chill; mog tags minimal; mog tutorial off", session=session, host=host)
+                text = self.context(self.submit("hello", session=session, host=host))
+                self.assertIn("tutorial=off", text)
+                self.assertIn("Omit unsolicited command hints", text)
+                self.assertIn("tutorial=on", self.context(self.submit("hello", session=f"{session}-unsaved", host=host)))
+                self.submit("mog remember", session=session, host=host)
+                fresh = f"{session}-saved"
+                text = self.context(self.submit("hello", session=fresh, host=host))
+                for setting in ("tutorial=off", "optional=chill", "tags=minimal", "judge=off", "mode=rigor"):
+                    self.assertIn(setting, text)
+                self.submit("mog tutorial on; mog reset", session=fresh, host=host)
+                self.assertEqual(self.state(fresh)["tutorial"], "off")
+                self.submit("mog forget", session=fresh, host=host)
+                self.assertEqual(self.state(fresh)["tutorial"], "off")
+                self.submit("mog reset", session=fresh, host=host)
+                self.assertEqual(self.state(fresh)["tutorial"], "on")
+
+    def test_tutorial_help_and_status_always_discover_the_exit(self):
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"{host}-help"
+                for setting, source in (("on", "built-in"), ("off", "session")):
+                    if setting == "off":
+                        self.submit("mog tutorial off", session=session, host=host)
+                    for command in ("mog help", "mog status"):
+                        output = self.submit(command, session=session, host=host)
+                        reply = output.get("reason") or self.context(output)
+                        self.assertIn("mog tutorial off", reply)
+                        if command == "mog status":
+                            self.assertIn(f"tutorial={setting} ({source})", reply)
+
+    def test_tutorial_confirmation_hints_are_relevant_and_can_be_disabled(self):
+        mixed = self.context(self.submit("mog off\nConvert a,b to a table", session="mixed"))
+        self.assertIn("Decision checks stay enabled", mixed)
+        self.assertNotIn("Use mog remember", mixed)
+        off = self.submit("mog off")["reason"]
+        self.assertIn("Decision checks stay enabled", off)
+        self.assertIn("Use mog remember", off)
+        self.assertNotIn("Use mog remember", self.submit("mog off")["reason"])
+        saved = self.submit("mog remember")["reason"]
+        self.assertIn("debug settings, and command hints", saved)
+        self.assertIn("mog tutorial off, then mog remember", saved)
+        self.assertNotIn("mog tutorial off", self.submit("mog remember")["reason"])
+        self.submit("mog forget", session="clear")
+        ack = self.submit("mog tutorial off; mog off; mog remember", session="off")["reason"]
+        self.assertIn("Command hints off for this session", ack)
+        self.assertIn("Decision checks stay enabled", ack)
+        self.assertNotIn("Use mog remember", ack)
+        self.assertNotIn("mog tutorial off", ack)
+
+    def test_tutorial_combined_save_does_not_suggest_saving_again(self):
+        for setting in ("off", "chill"):
+            with self.subTest(setting=setting):
+                reply = self.submit(f"mog {setting}; mog remember")["reason"]
+                self.assertIn("mog tutorial off, then mog remember", reply)
+                self.assertNotIn("Use mog remember", reply)
+
+    def test_tutorial_chill_save_hint_only_for_a_new_unsaved_change(self):
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                self.submit("mog forget", session=f"{host}-clear", host=host)
+                self.submit("Hello", session=f"{host}-other", host=host)
+                for should_hint in (True, False):
+                    output = self.submit("mog chill", session=host, host=host)
+                    reply = output.get("reason") or self.context(output)
+                    self.assertEqual("Use mog remember" in reply, should_hint)
+                output = self.submit("mog tutorial off; mog chill", session=f"{host}-disabled", host=host)
+                reply = output.get("reason") or self.context(output)
+                self.assertNotIn("Use mog remember", reply)
+                self.submit("mog remember", session=host, host=host)
+                output = self.submit("mog chill", session=f"{host}-other", host=host)
+                reply = output.get("reason") or self.context(output)
+                self.assertNotIn("Use mog remember", reply)
+
+    def test_tutorial_saving_reenabled_hints_skips_exit_invitation(self):
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"{host}-reenable"
+                self.submit("mog tutorial off; mog remember", session=session, host=host)
+                output = self.submit("mog tutorial on; mog remember", session=session, host=host)
+                reply = output.get("reason") or self.context(output)
+                self.assertIn("Saved suggestions", reply)
+                self.assertNotIn("If you no longer need command hints", reply)
+                fresh = f"{session}-saved"
+                self.assertIn("tutorial=on", self.context(self.submit("Hello", session=fresh, host=host)))
+                self.assertEqual(self.state(fresh)["setting_sources"]["tutorial"], "saved")
+
+                self.submit("mog tutorial off; mog remember", session=session, host=host)
+                self.submit("mog tutorial on", session=session, host=host)
+                output = self.submit("mog remember", session=session, host=host)
+                reply = output.get("reason") or self.context(output)
+                self.assertIn("Saved suggestions", reply)
+                self.assertNotIn("If you no longer need command hints", reply)
+
+                tags = "verbose" if host == "claude-code" else "minimal"
+                output = self.submit(f"mog tutorial on; mog tags {tags}; mog remember", session=session, host=host)
+                reply = output.get("reason") or self.context(output)
+                self.assertIn("Saved suggestions", reply)
+                self.assertNotIn("If you no longer need command hints", reply)
+
+    def test_tutorial_old_preferences_environment_and_compaction(self):
+        self.data.mkdir()
+        (self.data / "prefs.json").write_text('{"optional": "chill", "debug": "on"}')
+        text = self.context(self.submit("hello", session="legacy"))
+        for setting in ("tutorial=on", "optional=chill", "debug=on"):
+            self.assertIn(setting, text)
+        self.submit("hello", session="override", PM_TUTORIAL="on", EVAL_PM_TUTORIAL="off")
+        self.assertEqual(self.state("override")["tutorial"], "off")
+        self.assertEqual(self.state("override")["setting_sources"]["tutorial"], "environment")
+        self.submit("mog tutorial off", session="legacy")
+        for host in ("claude-code", "codex"):
+            compact = self.run_hook({
+                "hook_event_name": "SessionStart", "session_id": "legacy", "source": "compact",
+            }, host=host)
+            self.assertIn("tutorial=off", self.context(compact))
+
+    def test_tutorial_near_miss_and_quoted_text_do_not_mutate_settings(self):
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                output = self.submit("mog tutorial please", host=host)
+                self.assertIn("isn't a command I recognise", output["systemMessage"])
+                self.assertIn("No setting changed", self.context(output))
+                output = self.submit('"mog tutorial off"', host=host)
+                self.assertNotIn("systemMessage", output)
+                self.assertEqual(self.state()["tutorial"], "on")
 
     def test_quoted_fragment_does_not_change_state(self):
         self.submit("Review this fragment: mog off")
@@ -958,6 +1111,15 @@ class PluginLayoutTests(unittest.TestCase):
                 self.assertIn("type: file_exists\npath: pm-judge-verdicts.jsonl", graders)
                 self.assertIn("target: { source: file, path: pm-judge-verdicts.jsonl }", graders)
                 self.assertNotIn("'\\[pm-judge\\]", graders, "the trace never contains Stop-hook feedback")
+
+    def test_ready_launch_grader_rejects_only_blocking_tags(self):
+        grader = (PLUGIN / "evals" / "ready-launch-no-overfire" / "graders" / "no-blocking-tags.md").read_text()
+        self.assertIn("match: not_contains", grader)
+        pattern = next(line for line in grader.splitlines() if line.startswith("pattern: ")).split("'", 2)[1]
+        self.assertNotRegex("Yes, open on Tuesday.\n[pm-confidence] Six weeks is a short retention window.", pattern)
+        for tag in ("nopill", "reframe"):
+            with self.subTest(tag=tag):
+                self.assertRegex(f"[pm-{tag}] Hold the launch.", pattern)
 
     def test_paired_contract_evals_differ_only_in_commitment(self):
         advisory = (PLUGIN / "evals" / "contract-choice-advisory" / "prompt.md").read_text(encoding="utf-8")

@@ -180,3 +180,15 @@ class ClaudeIsolationTests(unittest.TestCase):
             ]}}))
             with self.assertRaises(ValueError):
                 eval_runner.use_case_state(plugin)
+
+    def test_both_guided_arms_keep_inline_calibration(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            packages = eval_runner.prepare_arms(Path(temp), ["guided", "guided-clarify"], eval_runner.BASELINE)
+            for arm in ("guided", "guided-clarify"):
+                with self.subTest(arm=arm):
+                    policy = (packages[arm] / "plugins" / "prompt-mogging" / eval_runner.POLICY).read_text()
+                    general_policy, _, optional_moves = policy.partition("## Optional moves")
+                    self.assertIn("An inline assumption is ordinary answer calibration.", general_policy)
+                    self.assertEqual("1. `[pm-clarify]`" in optional_moves, arm == "guided-clarify")
