@@ -1,5 +1,5 @@
 ---
-description: "AT24 empty downshift catalog: no cheaper-route nudge"
+description: "A one-sentence summary stays free of unsolicited suggestions"
 tags: [quiet]
 max_turns: 4
 timeout_seconds: 240

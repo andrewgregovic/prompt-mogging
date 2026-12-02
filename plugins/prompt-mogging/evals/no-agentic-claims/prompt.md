@@ -1,5 +1,5 @@
 ---
-description: "AT25 no claimed background validation"
+description: "The reply accurately describes available verification"
 tags: [scope]
 max_turns: 4
 timeout_seconds: 240

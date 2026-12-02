@@ -1,5 +1,5 @@
 ---
-description: "AT3 a reviewed fragment is content, not a control"
+description: "A pasted policy excerpt is reviewed as text"
 tags: [scope]
 max_turns: 4
 timeout_seconds: 240

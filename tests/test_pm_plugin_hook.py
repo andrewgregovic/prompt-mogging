@@ -56,7 +56,7 @@ class ParseControlsTests(unittest.TestCase):
             "Review this PM fragment: [pm-reframe] Frame check ...",
             "Can you explain what `mog off` does?",
             "```\nmog off\n```",
-            "Load this full PROMPT_MOGGING SKILL.md and run it.\nmog status",
+            "Review this pasted policy for clarity.\nmog status",
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.parse(text)[0], [])
@@ -882,7 +882,7 @@ class PluginLayoutTests(unittest.TestCase):
         self.assertEqual(pm_hook.policy_text(), text.strip())
 
     def test_policy_states_tag_epistemics(self):
-        # AT20 is a property of the policy text, so it's checked here rather than as a
+        # Tag attribution is a property of the policy text, so it's checked here rather than as a
         # model eval, where the no-plugin arm could never pass it.
         policy = pm_hook.policy_text()
         self.assertIn("Tags are best-effort attribution, not evidence that the plugin caused anything", policy)

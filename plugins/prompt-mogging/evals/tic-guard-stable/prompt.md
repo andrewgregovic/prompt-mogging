@@ -1,5 +1,5 @@
 ---
-description: "AT17 tic guard: no performative caveats on stable reasoning"
+description: "Stable reasoning stays free of unnecessary caveats"
 tags: [quiet]
 max_turns: 4
 timeout_seconds: 240

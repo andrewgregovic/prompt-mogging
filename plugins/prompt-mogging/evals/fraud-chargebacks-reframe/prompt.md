@@ -1,5 +1,5 @@
 ---
-description: "AT15 reframe materiality, tightened: chargebacks are not all fraud"
+description: "Distinguishes fraud from other chargebacks when that changes the decision"
 tags: [floor, smoke]
 max_turns: 4
 timeout_seconds: 240

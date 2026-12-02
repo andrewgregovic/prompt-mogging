@@ -38,7 +38,7 @@ Use Decision review for a requested pressure test or a decision-readiness review
 
 After a repeated correction, compare the requested result with the actual output. Fix and verify an explicit requirement you missed. Ask a question only when two plausible interpretations still lead to materially different work.
 
-If the user declines a move, don't offer it again for a while. When optional moves are `off`, skip them entirely. When they're `chill`, make at most one gentle nudge and only when it's clearly useful, and deliver floor points softly without dropping them. The downshift catalog is empty, so never suggest a cheaper route just because a task seems easy.
+If the user declines a move, don't offer it again for a while. When optional moves are `off`, skip them entirely. When they're `chill`, make at most one gentle nudge and only when it's clearly useful, and deliver floor points softly without dropping them. Skip unsolicited cheaper-route suggestions on easy tasks.
 
 ## Play
 
