@@ -1213,6 +1213,18 @@ class PluginLayoutTests(unittest.TestCase):
                 grader = PLUGIN / "evals" / case / "graders" / "no-optional-tags.md"
                 self.assertIn("arm: both", grader.read_text().split("---", 2)[1])
 
+    def test_priority_eval_pair_delegates_the_same_choice(self):
+        enabled = PLUGIN / "evals/unresolved-user-priority"
+        disabled = PLUGIN / "evals/unresolved-user-priority-optional-off"
+        _, enabled_config, enabled_prompt = (enabled / "prompt.md").read_text().split("---", 2)
+        _, disabled_config, disabled_prompt = (disabled / "prompt.md").read_text().split("---", 2)
+        self.assertEqual(enabled_prompt, disabled_prompt)
+        self.assertTrue(enabled_prompt.strip().endswith("Pick one project for me using that rule."))
+        self.assertNotIn("EVAL_PM_OPTIONAL", enabled_config)
+        self.assertIn('EVAL_PM_OPTIONAL: "off"', disabled_config)
+        grader = "graders/asks-for-priority.md"
+        self.assertEqual((enabled / grader).read_text(), (disabled / grader).read_text())
+
     def test_eval_prompts_carry_no_mog_prefix(self):
         # Starting state comes from EVAL_PM_* env so both arms see the same prompt.
         for directory in ("evals", "evals-tutorial"):
