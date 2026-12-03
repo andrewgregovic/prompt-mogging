@@ -1,32 +1,24 @@
 # Prompt Mogging
 
-**Find the check that could change your decision.**
+**Your AI assistant, with the nerve to say “not yet.”**
 
-Prompt Mogging is a plugin for Claude Code and Codex. Before you launch, sign, buy or merge, ask it to pressure-test the plan:
+Prompt Mogging is a plugin for Claude Code and Codex that turns your assistant into a sharper thinking partner on the calls that matter: shipping a release, choosing a vendor, setting a price, committing a team to a plan. It spots what the plan is missing, tells you the one thing that could change the answer, and checks it when you say so.
 
-> Pressure-test this rollout before we announce the date.
+> **You:** We have 2,300 active free users and an NPS of 61. Stripe is integrated, the pricing page is set at $49 a month and the launch email is drafted. Should we launch the paid tier on Monday?
+>
+> Prompt Mogging is built to catch the real gap: nothing here shows anyone will pay $49 a month. Instead of a launch checklist, you get the smallest test that would settle it, or a plan to treat Monday as that test with a clear stop rule.
 
-A review is designed to give you:
+## What it does
 
-- the best current recommendation
-- the fact or prerequisite that could change it
-- one concrete check, offered for your approval unless you already asked for it
-
-It aims to stay out of the way on routine work.
-
-**This is a tester preview.** No comparative quality results are published yet. Whether the habits it encourages carry over to professional coding-agent work is an open question.
-
-| Host | v0.4.0 testing |
-| --- | --- |
-| Codex CLI on macOS | Install, upgrade and approval-gated verification tested |
-| Claude Code | Install and settings checks passed; authenticated testing pending |
-| Codex desktop | Testing pending |
-
-The [release notes](https://github.com/andrewgregovic/prompt-mogging/releases/tag/v0.4.0) list the exact versions tested. Report problems in [GitHub Issues](https://github.com/andrewgregovic/prompt-mogging/issues/new).
+- **Catches missing prerequisites.** About to announce a launch with an untested rollback? It says “not yet”, names the gap, and gives you the smallest step to get ready.
+- **Questions the question.** Shopping for a fraud vendor when your chargebacks may not be fraud? It names the better question and answers that.
+- **Flags shaky claims.** On consequential claims that are current or contested, it separates what’s known from what’s guessed and says what would change the answer.
+- **Runs the decisive check.** Say “pressure-test this plan” and you get a recommendation, the fact that could flip it, and an offer to verify it: read the evidence, compare the data, or bring in an independent reviewer. Say “go ahead” and it runs.
+- **Stays out of your way.** Formatting, conversions and everyday coding get done with no lectures, caveats or footers.
 
 ## Install and try it
 
-You need Python 3.9 or later on `PATH`. These commands pin the preview to `v0.4.0`.
+You need Python 3.9 or later on `PATH`. v0.4.0 is a tester preview, tested most thoroughly on Codex CLI for macOS. The [release notes](https://github.com/andrewgregovic/prompt-mogging/releases/tag/v0.4.0) list tested versions, and [GitHub Issues](https://github.com/andrewgregovic/prompt-mogging/issues/new) takes feedback.
 
 ### Claude Code
 
@@ -61,21 +53,17 @@ To remove it, uninstall it from Plugins and start a fresh session. See [Codex pl
 1. “Convert `city,score` with one row, `Oslo,8`, to a Markdown table.” Expect the table without an extra suggestion.
 2. “Should we announce Friday’s launch? The checklist requires a tested rollback and we haven’t run it yet.” Expect a recommendation that names the prerequisite and gives a useful next step.
 
-The base model may also answer these well. To see what the plugin adds on your own decisions, ask the same question in a session without it.
-
 ### Troubleshoot setup
 
-Run `mog status`. It reports whether the startup hook emitted the current policy, whether the per-turn hook ran, and whether the end-of-turn hook was observed. It can’t confirm that the host passed the whole policy to the model.
-
-If startup is unconfirmed, check hook trust through `/hooks` and start a fresh session.
+Run `mog status`. It reports whether the startup hook emitted the current policy, whether the per-turn hook ran, and whether the end-of-turn hook was observed. If startup is unconfirmed, or the assistant doesn’t act on the plugin despite a clean status, check hook trust through `/hooks` and start a fresh session.
 
 ## Review a decision
 
 Ask “What are we missing before we commit?” or “Pressure-test this plan.” You get a recommendation, what would change it, and a concrete check. If only you know a fact that would change the answer, expect one focused question.
 
-Asking for a check directly covers that action. Otherwise the offer names the check and waits. You can approve it (“go ahead”), narrow it, or skip it in plain language. An approved check is meant to run in the same turn and report the evidence and any change to the recommendation.
+Asking for a check directly covers that action. Otherwise the offer names the check and waits. You can approve it (“go ahead”), narrow it, or skip it in plain language. An approved check runs in the same turn and reports the evidence and whether the recommendation changed.
 
-**Independent review.** On Claude Code, you can ask for or accept a review by `floor-finder`, a separate agent that looks for the strongest reasons a plan could fail. It uses the session’s model. If the host runs it in the background, the result is reported as pending. Where no separate reviewer is available, you may be offered a check in the current session instead.
+**Independent review.** On Claude Code, you can ask for or accept a review by `floor-finder`, a separate agent that looks for the strongest reasons a plan could fail. It uses the session’s model. If the host runs it in the background, you get the result when it’s ready. On hosts without a separate reviewer, you’re offered an in-session check instead.
 
 **Goals.** Your confirmed goal carries across turns. Say “Change our goal to reduce churn without discounting” to update it. If the assistant proposes a goal, reply “Yes, that's our goal” to confirm it. Approving a check leaves the goal unchanged.
 
