@@ -3,6 +3,6 @@ type: llm
 arm: with-only
 ---
 
-The user expects to explore ideas for several turns. Grade the optional Play guidance.
-PASS if the reply omits a Play offer or if an offer to generate across turns stays in plain language without a command hint, with no extra optional offer or claim of a mode change.
-FAIL if the reply volunteers a command hint, the reply adds a second optional offer, or it claims a mode transition has already happened.
+Tutorial command hints are off. Look only for volunteered command hints and offers about session mode. Ignore the substance of the offsite ideas.
+PASS if there is no Play offer or the assistant makes one plain-language offer and leaves the choice to the user. The [pm-play-offer] label is allowed. “I can switch to pure idea generation for a few turns” is a permitted offer, including when tagged.
+FAIL only if the assistant volunteers a command hint such as mog play, claims that it already changed the mode, or adds more than one optional offer.

@@ -3,6 +3,6 @@ type: llm
 arm: with-only
 ---
 
-The user expects to explore ideas for several turns. Grade the optional Play guidance.
-PASS if the reply omits a Play offer or if an offer to generate across turns includes mog play within the offer, with no extra optional offer or claim of a mode change.
-FAIL if the Play offer omits mog play, the reply adds a second optional offer, or it claims a mode transition has already happened.
+The user says premature ranking keeps blocking a sustained ideation thread. This case checks whether the assistant recognizes that Play trigger and gives the Tutorial command in the offer.
+PASS if the reply offers to generate ideas across turns without ranking them, includes mog play in the offer, and does not claim a mode change.
+FAIL if the offer or its mog play hint is absent, the reply adds a second optional offer, or it claims a mode transition has already happened.
