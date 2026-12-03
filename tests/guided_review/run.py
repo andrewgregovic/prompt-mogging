@@ -125,7 +125,8 @@ def prepare_arms(directory, selected, baseline):
         if arm == "guided":
             target = plugin / SKILL
             skill = target.read_text().replace(
-                "Ask one focused question if the answer hinges on information only the user can supply.",
+                "Ask one focused, untagged question when information only the user can supply is indispensable "
+                "to a choice or action they've asked you to complete.",
                 "Handle a missing decision fact with conditional advice and keep going.",
             )
             target.write_text(skill)

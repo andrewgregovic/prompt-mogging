@@ -3,12 +3,12 @@
 
 One script handles the main session hooks:
 
-- SessionStart: starts or restores per-session state and injects the policy
-  text on both hosts. This is the only delivery path, so headless runs and
-  evals get the policy the same way interactive sessions do. Claude Code runs
-  a second SessionStart hook, with --policy-rest, for the rest of the policy.
+- SessionStart: starts or restores per-session state and injects the shared
+  policy on both hosts. Claude Code runs a second hook, with --policy-rest,
+  for the rest of the shared policy.
 - UserPromptSubmit: parses leading `mog ...` controls into state, answers
-  pure-control messages, and adds a short `[pm-state]` note to every turn.
+  pure-control messages, and adds a `[pm-state]` note to every turn. Substantive
+  turns also get optional-move guidance when the effective setting allows it.
 - Stop: records the user's stated outcome from a `[pm-outcome]` line and, when the user
   turned the judge on, asks a separate model to check the reply against the
   honest floor.
@@ -41,7 +41,8 @@ POLICY_FILE = PLUGIN_ROOT / "policy" / "prompt-mogging.md"
 # Claude Code replaces hook context over 10,000 characters with a short preview.
 # Each hook's text is measured on its own, so the policy is sent in two parts.
 CLAUDE_CONTEXT_LIMIT = 10_000
-POLICY_SPLIT = "\n## Optional moves\n"
+POLICY_SPLIT = "\n## Play\n"
+OPTIONAL_MOVES_HEADING = "\n## Optional moves\n"
 
 HOSTS = ("claude-code", "codex")
 CHILD_ENV = "PM_JUDGE_CHILD"
@@ -451,7 +452,7 @@ def policy_digest(policy: str) -> str:
 def delivery_text(state: dict) -> str:
     delivery = state.get("delivery", {})
     emitted = delivery.get("policy")
-    policy = policy_text()
+    policy = startup_policy()
     if policy and isinstance(emitted, dict) and emitted.get("digest") == policy_digest(policy):
         startup = f"Current startup policy emitted by SessionStart ({emitted.get('source', 'unknown')})."
     else:
@@ -627,24 +628,17 @@ def state_note(state: dict, host: str, flags: set[str] | None = None, applied: l
     if state["optional"] == "off":
         lines.append(
             "Optional moves are off. The honest floor still applies. "
-            "Give a hold pending evidence when that answers the decision. "
+            "For readiness advice, use the evidence already supplied. If the user merely mentions evidence "
+            "they have, give the recommendation from the available facts. Leave that evidence with them "
+            "unless they ask you to inspect it. "
+            "For an unconfirmed readiness prerequisite, give the hold and the smallest check the user "
+            "or their team can use to clear it. Keep the user's rule as written, including its exact "
+            "thresholds and which conditions must hold together. End after the clearing condition. "
             "Skip unsolicited offers and invitations to send evidence for a check the user did not request. "
             "Ask an untagged question only when the input is necessary to fulfill the user's request."
         )
-    elif state["optional"] == "chill":
-        lines.append("Chill: at most one gentle optional nudge. Floor points still apply, delivered softly.")
     if state["tutorial"] == "off" or state["optional"] == "off":
         lines.append("Omit unsolicited command hints, including commands in Play offers. Answer direct control questions.")
-    else:
-        command_hint = (
-            "Name only mog off in either case."
-            if state["optional"] == "chill"
-            else "For fewer suggestions, name only mog chill. To stop suggestions, name only mog off."
-        )
-        lines.append(
-            "Tutorial: if the user explicitly wants fewer optional suggestions or reviews, or wants them to stop, "
-            f"give one short acknowledgement. {command_hint} Say decision checks stay enabled and continue the task."
-        )
     if state["debug"] == "on":
         lines.append("Debug is on: add one [pm-debug] line after any visible PM activation.")
     if "why_silent" in flags:
@@ -668,6 +662,33 @@ def policy_text() -> str:
         if end != -1:
             text = text[end + 4:]
     return text.strip()
+
+
+def startup_policy() -> str:
+    return policy_text().partition(OPTIONAL_MOVES_HEADING)[0].rstrip()
+
+
+def optional_guidance(state: dict) -> str:
+    if state["optional"] == "off":
+        return ""
+    _, heading, catalog = policy_text().partition(OPTIONAL_MOVES_HEADING)
+    lines = [f"{heading}{catalog}".strip()] if catalog else []
+    if state["optional"] == "chill":
+        lines.append(
+            "Chill: at most one gentle optional nudge, only when clearly useful. "
+            "Floor points still apply, delivered softly."
+        )
+    if state["tutorial"] == "on":
+        command_hint = (
+            "Name only mog off in either case."
+            if state["optional"] == "chill"
+            else "For fewer suggestions, name only mog chill. To stop suggestions, name only mog off."
+        )
+        lines.append(
+            "Tutorial: if the user explicitly wants fewer optional suggestions or reviews, or wants them to stop, "
+            f"give one short acknowledgement. {command_hint} Say decision checks stay enabled and continue the task."
+        )
+    return "\n\n".join(lines)
 
 
 def policy_parts(policy: str) -> tuple[str, str]:
@@ -894,7 +915,7 @@ def on_session_start(event: dict, host: str) -> dict:
         state = load_state(session_id)
     if source not in {"compact", "compaction"}:
         close_turn(state)
-    policy = policy_text()
+    policy = startup_policy()
     delivery = state.setdefault("delivery", {})
     if policy:
         delivery["policy"] = {"digest": policy_digest(policy), "source": source or "startup"}
@@ -913,7 +934,7 @@ def on_session_start(event: dict, host: str) -> dict:
 
 def on_policy_rest(event: dict, host: str) -> dict | None:
     """Emit the rest of the policy. Hooks can run in parallel, so leave session state alone."""
-    rest = policy_parts(policy_text())[1]
+    rest = policy_parts(startup_policy())[1]
     if event.get("hook_event_name") != "SessionStart" or host != "claude-code" or not rest:
         return None
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": rest}}
@@ -976,6 +997,9 @@ def on_prompt(event: dict, host: str) -> dict | None:
         )
     else:
         context = state_note(state, host, flags, applied)
+        guidance = optional_guidance(state) if not controls_only else ""
+        if guidance:
+            context += "\n\n" + guidance
         shown = [ack for ack in acks if not ack.startswith("[pm-play]")]
         if shown:
             context += (

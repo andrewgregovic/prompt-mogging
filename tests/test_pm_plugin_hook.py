@@ -256,6 +256,26 @@ class HookProcessTests(unittest.TestCase):
         self.assertIn("optional=off", text)
         self.assertIn("honest floor still applies", text)
 
+    def test_optional_guidance_follows_the_effective_setting_on_both_hosts(self):
+        catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"settings-{host}"
+                self.assertEqual(self.context(self.submit("hello", session, host)).count(catalog), 1)
+                off = self.context(self.submit("mog off\nShould I launch?", session, host))
+                self.assertIn("optional=off", off)
+                self.assertIn("keep the user's rule as written", off.lower())
+                self.assertIn("End after the clearing condition", off)
+                self.assertIn("only when the input is necessary", off)
+                self.assertNotIn(catalog, off)
+                self.assertNotIn(catalog, self.context(self.submit("And next week?", session, host)))
+                chill = self.context(self.submit("mog chill\nReview the plan", session, host))
+                self.assertEqual(chill.count(catalog), 1)
+                self.assertIn("at most one gentle optional nudge", chill)
+                control = self.submit("mog on", session, host)
+                self.assertNotIn(catalog, json.dumps(control))
+                self.assertEqual(self.context(self.submit("Review the plan", session, host)).count(catalog), 1)
+
     def test_control_plus_request_passes_through_with_note(self):
         text = self.context(self.submit("mog play\nRiff on this podcast idea"))
         self.assertIn("mode=play", text)
@@ -500,11 +520,11 @@ class HookProcessTests(unittest.TestCase):
                 texts.append(self.context(json.loads(result.stdout)))
         return texts
 
-    def test_claude_startup_delivers_the_whole_policy_within_the_context_limit(self):
+    def test_claude_startup_delivers_shared_policy_within_the_context_limit(self):
         # Claude Code replaces longer hook text with a 2,000-character preview.
         self.submit("mog outcome: " + "\U0001F680" * 400)
         self.submit("mog play; mog chill; mog tags verbose; mog debug on; mog judge on")
-        policy = pm_hook.policy_text()
+        policy = pm_hook.startup_policy()
         for session, source in (("new", "startup"), ("s1", "resume"), ("s1", "compact"), ("new", "clear")):
             with self.subTest(session=session, source=source):
                 texts = self.claude_startup_texts(session, source)
@@ -514,6 +534,10 @@ class HookProcessTests(unittest.TestCase):
                 for line in filter(None, policy.splitlines()):
                     self.assertEqual(joined.splitlines().count(line), policy.splitlines().count(line), line[:80])
                 self.assertEqual(joined.count("[pm-state] mode="), 1)
+                self.assertNotIn("## Optional moves", joined)
+                self.assertNotIn("Tutorial: if the user", joined)
+        context = self.context(self.submit("Review the plan"))
+        self.assertLess(len(context.encode("utf-16-le")) // 2, pm_hook.CLAUDE_CONTEXT_LIMIT)
 
     def test_policy_rest_hook_leaves_session_state_alone(self):
         self.submit("mog play")
@@ -529,13 +553,15 @@ class HookProcessTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=30, env=self.env,
                 )
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
-                self.assertEqual("## Optional moves" in result.stdout, emits)
+                self.assertEqual("## Play" in result.stdout, emits)
+                self.assertNotIn("## Optional moves", result.stdout)
                 self.assertEqual(bool(result.stdout), emits)
         self.assertEqual((self.data / "sessions" / "s1.json").read_bytes(), before)
 
-    def test_codex_startup_keeps_the_whole_policy_in_one_hook(self):
+    def test_codex_startup_keeps_shared_policy_in_one_hook(self):
         output = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"}, host="codex")
-        self.assertIn(pm_hook.policy_text(), self.context(output))
+        self.assertIn(pm_hook.startup_policy(), self.context(output))
+        self.assertNotIn("## Optional moves", self.context(output))
 
     def test_compact_keeps_state_and_clear_resets_it(self):
         self.submit("mog play")
