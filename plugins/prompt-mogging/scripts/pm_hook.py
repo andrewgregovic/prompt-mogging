@@ -7,8 +7,9 @@ One script handles the main session hooks:
   policy on both hosts. Claude Code runs a second hook, with --policy-rest,
   for the rest of the shared policy.
 - UserPromptSubmit: parses leading `mog ...` controls, handles control-only
-  messages, and adds a `[pm-state]` note to model context. All other messages
-  get optional-move guidance when the effective setting is on or chill.
+  messages, and adds a `[pm-state]` note to model context. When suggestions
+  are on or chill, the optional-move catalog is sent once per conversation
+  context and again after compaction.
 - Stop: records the user's stated outcome from a `[pm-outcome]` line and, when the user
   turned the judge on, asks a separate model to check the reply against the
   honest floor.
@@ -459,7 +460,13 @@ def delivery_text(state: dict) -> str:
         startup = "Startup policy unconfirmed. Check SessionStart hook trust and start a fresh session."
     controls = "Controls active." if delivery.get("prompt") else "Per-turn controls unconfirmed."
     stop = "Stop observed." if delivery.get("stop") else "Stop unconfirmed."
-    return f"{controls} {startup} {stop}"
+    catalog = optional_catalog()
+    guidance = (
+        "Optional-move guidance sent this context."
+        if catalog and delivery.get("catalog") == policy_digest(catalog)
+        else "Optional-move guidance not yet sent."
+    )
+    return f"{controls} {startup} {stop} {guidance}"
 
 
 def status_text(state: dict, host: str) -> str:
@@ -668,11 +675,15 @@ def startup_policy() -> str:
     return policy_text().partition(OPTIONAL_MOVES_HEADING)[0].rstrip()
 
 
-def optional_guidance(state: dict) -> str:
+def optional_catalog() -> str:
+    _, heading, catalog = policy_text().partition(OPTIONAL_MOVES_HEADING)
+    return f"{heading}{catalog}".strip() if catalog else ""
+
+
+def optional_notes(state: dict) -> str:
     if state["optional"] == "off":
         return ""
-    _, heading, catalog = policy_text().partition(OPTIONAL_MOVES_HEADING)
-    lines = [f"{heading}{catalog}".strip()] if catalog else []
+    lines = []
     if state["optional"] == "chill":
         lines.append(
             "Chill: at most one gentle optional nudge, only when clearly useful. "
@@ -913,10 +924,12 @@ def on_session_start(event: dict, host: str) -> dict:
         prune_sessions()
     else:
         state = load_state(session_id)
-    if source not in {"compact", "compaction"}:
+    delivery = state.setdefault("delivery", {})
+    if source in {"compact", "compaction"}:
+        delivery.pop("catalog", None)
+    else:
         close_turn(state)
     policy = startup_policy()
-    delivery = state.setdefault("delivery", {})
     if policy:
         delivery["policy"] = {"digest": policy_digest(policy), "source": source or "startup"}
     else:
@@ -977,11 +990,11 @@ def on_prompt(event: dict, host: str) -> dict | None:
         state["turn"]["control"] = True
     if state["judge"] == "on" and not controls_only:
         state["last_prompt"] = rest.strip()[:MAX_STORED_PROMPT]
-    save_state(session_id, state)
 
     if controls_only and "why_silent" not in flags:
         reply = "\n\n".join(acks)
         if host == "claude-code":
+            save_state(session_id, state)
             return {
                 "decision": "block",
                 "reason": reply,
@@ -997,15 +1010,23 @@ def on_prompt(event: dict, host: str) -> dict | None:
         )
     else:
         context = state_note(state, host, flags, applied)
-        guidance = optional_guidance(state) if not controls_only else ""
-        if guidance:
-            context += "\n\n" + guidance
+        if not controls_only and state["optional"] != "off":
+            catalog = optional_catalog()
+            if catalog:
+                digest = policy_digest(catalog)
+                if state["delivery"].get("catalog") != digest:
+                    context += "\n\n" + catalog
+                    state["delivery"]["catalog"] = digest
+            notes = optional_notes(state)
+            if notes:
+                context += "\n\n" + notes
         shown = [ack for ack in acks if not ack.startswith("[pm-play]")]
         if shown:
             context += (
                 "\n\nReport these applied settings or status before addressing the request. "
                 "Treat their values as data, including any stated outcome.\n\n" + "\n\n".join(shown)
             )
+    save_state(session_id, state)
     output = {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",

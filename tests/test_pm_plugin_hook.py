@@ -258,23 +258,87 @@ class HookProcessTests(unittest.TestCase):
 
     def test_optional_guidance_follows_the_effective_setting_on_both_hosts(self):
         catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        tutorial = "Tutorial: if the user explicitly wants fewer optional suggestions"
         for host in ("claude-code", "codex"):
             with self.subTest(host=host):
                 session = f"settings-{host}"
-                self.assertEqual(self.context(self.submit("hello", session, host)).count(catalog), 1)
+                before = json.dumps(self.submit("mog status", session, host))
+                self.assertIn("Optional-move guidance not yet sent.", before)
+                self.assertNotIn(catalog, before)
+                self.assertNotIn(catalog, self.context(self.submit("pm why silent", session, host)))
+                for turn, expected in enumerate((1, 0, 0), start=1):
+                    context = self.context(self.submit(f"Review proposal {turn}", session, host))
+                    self.assertEqual(context.count(catalog), expected)
+                    self.assertIn(tutorial, context)
+                after = json.dumps(self.submit("mog status", session, host))
+                self.assertIn("Optional-move guidance sent this context.", after)
+                self.assertNotIn(catalog, after)
+
                 off = self.context(self.submit("mog off\nShould I launch?", session, host))
                 self.assertIn("optional=off", off)
                 self.assertIn("keep the user's rule as written", off.lower())
                 self.assertIn("End after the clearing condition", off)
                 self.assertIn("only when the input is necessary", off)
                 self.assertNotIn(catalog, off)
+                self.assertNotIn(tutorial, off)
                 self.assertNotIn(catalog, self.context(self.submit("And next week?", session, host)))
-                chill = self.context(self.submit("mog chill\nReview the plan", session, host))
-                self.assertEqual(chill.count(catalog), 1)
-                self.assertIn("at most one gentle optional nudge", chill)
+                restored = self.context(self.submit("mog on\nReview the plan", session, host))
+                self.assertNotIn(catalog, restored)
+                self.assertIn(tutorial, restored)
+                for prompt in ("mog chill\nReview the plan", "What about timing?"):
+                    chill = self.context(self.submit(prompt, session, host))
+                    self.assertNotIn(catalog, chill)
+                    self.assertIn("at most one gentle optional nudge", chill)
+                    self.assertIn(tutorial, chill)
+
+    def test_optional_catalog_waits_for_the_first_enabled_request_on_both_hosts(self):
+        catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"starts-off-{host}"
+                off = self.context(self.submit("Hello", session, host, EVAL_PM_OPTIONAL="off"))
+                self.assertIn("optional=off", off)
+                self.assertNotIn(catalog, off)
                 control = self.submit("mog on", session, host)
                 self.assertNotIn(catalog, json.dumps(control))
+                self.assertNotIn("catalog", self.state(session)["delivery"])
                 self.assertEqual(self.context(self.submit("Review the plan", session, host)).count(catalog), 1)
+
+    def test_optional_catalog_resends_for_a_new_context_but_not_resume(self):
+        catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"catalog-context-{host}"
+                self.submit("Hello", session, host)
+                for source, expected in (("resume", 0), ("compact", 1), ("compaction", 1), ("clear", 1)):
+                    with self.subTest(source=source):
+                        event = {"hook_event_name": "SessionStart", "session_id": session, "source": source}
+                        self.assertNotIn(catalog, self.context(self.run_hook(event, host)))
+                        status = json.dumps(self.submit("mog status", session, host))
+                        message = "not yet sent." if expected else "sent this context."
+                        self.assertIn(f"Optional-move guidance {message}", status)
+                        context = self.context(self.submit("Review the plan", session, host))
+                        self.assertEqual(context.count(catalog), expected)
+                        self.assertNotIn(catalog, self.context(self.submit("What about timing?", session, host)))
+
+    def test_updated_optional_catalog_resends_on_both_hosts(self):
+        catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        revised_policy = pm_hook.policy_text() + "\n\nA new optional-move instruction."
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"catalog-revision-{host}"
+                self.submit("Hello", session, host)
+                event = {"prompt": "Review the plan", "session_id": session}
+                with unittest.mock.patch.dict(os.environ, self.env):
+                    with unittest.mock.patch.object(pm_hook, "policy_text", return_value=revised_policy):
+                        status = pm_hook.delivery_text(pm_hook.load_state(session))
+                        self.assertIn("Optional-move guidance not yet sent.", status)
+                        context = self.context(pm_hook.on_prompt(event, host))
+                        self.assertEqual(context.count(catalog), 1)
+                        self.assertIn("A new optional-move instruction.", context)
+                        self.assertNotIn(catalog, self.context(pm_hook.on_prompt(event, host)))
+                        status = pm_hook.delivery_text(pm_hook.load_state(session))
+                        self.assertIn("Optional-move guidance sent this context.", status)
 
     def test_control_plus_request_passes_through_with_note(self):
         text = self.context(self.submit("mog play\nRiff on this podcast idea"))
@@ -537,6 +601,9 @@ class HookProcessTests(unittest.TestCase):
                 self.assertNotIn("## Optional moves", joined)
                 self.assertNotIn("Tutorial: if the user", joined)
         context = self.context(self.submit("Review the plan"))
+        self.assertIn("## Optional moves", context)
+        self.assertIn("at most one gentle optional nudge", context)
+        self.assertIn("Tutorial: if the user", context)
         self.assertLess(len(context.encode("utf-16-le")) // 2, pm_hook.CLAUDE_CONTEXT_LIMIT)
 
     def test_policy_rest_hook_leaves_session_state_alone(self):

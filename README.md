@@ -55,7 +55,7 @@ To remove it, uninstall it from Plugins and start a fresh session. See [Codex pl
 
 ### Troubleshoot setup
 
-Run `mog status` to check hook activity. It reports whether the startup hook emitted the current shared policy and whether the prompt and end-of-turn hooks ran. Confirming which instructions the model received requires a host trace.
+Run `mog status` to check hook activity. It reports whether the startup hook emitted the current shared policy, whether the prompt hook sent the current optional-move catalog in this context, and whether the prompt and end-of-turn hooks ran. Confirming which instructions the model received requires a host trace.
 
 If startup is unconfirmed or the assistant overlooks the plugin despite a clean status, check hook trust through `/hooks` and start a fresh session.
 
@@ -139,7 +139,7 @@ Offer Prompt Mogging on an opt-in basis and let each person decline, disable or 
 
 ## Development and evaluation
 
-Both hosts use the same policy and Decision review skill. Startup hooks emit the shared policy, including the decision checks. The prompt hook adds current settings and the stated goal. It also attaches optional-move guidance to each message containing a request or ordinary conversation when the effective setting is `on` or `chill`. A leading control applies to the rest of that message.
+Both hosts use the same policy and Decision review skill. Startup hooks emit the shared policy, including the decision checks. The prompt hook adds current settings and the stated goal. It sends the optional-move catalog on the first regular message with suggestions set to `on` or `chill` in each conversation context, and sends it again after compaction. Setting-specific notes still apply on each regular message. A leading control applies to the rest of that message.
 
 ```sh
 python3 -m unittest discover -s tests
