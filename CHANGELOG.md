@@ -1,12 +1,18 @@
 # Prompt Mogging changelog
 
+## v0.4.1 — external tester preview
+
+- Send the optional-move catalog once per conversation context when suggestions are on or set to chill, and send it again after compaction. `mog status` reports whether the current catalog was sent.
+- Keep decision checks and necessary questions available under `mog off`. For readiness advice, give the verdict and what would clear a hold without soliciting evidence for an unrequested check.
+- Deliver the full startup policy within Claude Code's hook context limit.
+- Use task context in eval graders, distinguish necessary questions from intrusive follow-ups, and keep plugin-specific Tutorial checks out of base-model scores.
+
 ## v0.4.0 — external tester preview
 
 - State decisive assumptions inline so users can act on conditional advice. Check available context before asking a question.
 - Continue the task after a declined offer and revisit it when circumstances materially change.
 - Add contextual Tutorial hints for the controls, including how to save preferences and turn hints off.
 - Keep routine work quiet and check both readiness decisions and approval-gated evidence reads in the evals.
-- Send the optional-move catalog once per conversation context when suggestions are on or set to chill, and send it again after compaction. Decision checks and necessary questions stay available under `mog off`.
 
 ## v0.3.0 (unreleased)
 
