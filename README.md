@@ -65,7 +65,7 @@ The base model may also answer these well. To see what the plugin adds on your o
 
 ### Troubleshoot setup
 
-Run `mog status`. It reports whether the startup hook emitted the current policy, whether the per-turn hook ran, and whether the end-of-turn hook was observed. It can’t confirm that the host passed the whole policy to the model.
+Run `mog status` to check hook activity. It reports whether the startup hook emitted the current shared policy and whether the prompt and end-of-turn hooks ran. Confirming which instructions the model received requires a host trace.
 
 If startup is unconfirmed, check hook trust through `/hooks` and start a fresh session.
 
@@ -149,7 +149,7 @@ Offer Prompt Mogging on an opt-in basis and let each person decline, disable or 
 
 ## Development and evaluation
 
-Both hosts use the same policy and Decision review skill. Startup hooks emit the policy, and a per-turn hook adds current settings and the stated goal.
+Both hosts use the same policy and Decision review skill. Startup hooks emit the shared policy, including the decision checks. The prompt hook adds current settings and the stated goal. It also attaches optional-move guidance to each message containing a request or ordinary conversation when the effective setting is `on` or `chill`. A leading control applies to the rest of that message.
 
 ```sh
 python3 -m unittest discover -s tests

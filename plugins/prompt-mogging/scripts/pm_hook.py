@@ -6,9 +6,9 @@ One script handles the main session hooks:
 - SessionStart: starts or restores per-session state and injects the shared
   policy on both hosts. Claude Code runs a second hook, with --policy-rest,
   for the rest of the shared policy.
-- UserPromptSubmit: parses leading `mog ...` controls into state, answers
-  pure-control messages, and adds a `[pm-state]` note to every turn. Substantive
-  turns also get optional-move guidance when the effective setting allows it.
+- UserPromptSubmit: parses leading `mog ...` controls, handles control-only
+  messages, and adds a `[pm-state]` note to model context. All other messages
+  get optional-move guidance when the effective setting is on or chill.
 - Stop: records the user's stated outcome from a `[pm-outcome]` line and, when the user
   turned the judge on, asks a separate model to check the reply against the
   honest floor.

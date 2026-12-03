@@ -6,6 +6,7 @@
 - Continue the task after a declined offer and revisit it when circumstances materially change.
 - Add contextual Tutorial hints for the controls, including how to save preferences and turn hints off.
 - Keep routine work quiet and check both readiness decisions and approval-gated evidence reads in the evals.
+- Supply optional-move guidance on each ordinary message when suggestions are on or set to chill. Decision checks and necessary questions stay available under `mog off`.
 
 ## v0.3.0 (unreleased)
 
