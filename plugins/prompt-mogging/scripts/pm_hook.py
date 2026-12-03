@@ -3,12 +3,13 @@
 
 One script handles the main session hooks:
 
-- SessionStart: starts or restores per-session state and injects the policy
-  text on both hosts. This is the only delivery path, so headless runs and
-  evals get the policy the same way interactive sessions do. Claude Code runs
-  a second SessionStart hook, with --policy-rest, for the rest of the policy.
-- UserPromptSubmit: parses leading `mog ...` controls into state, answers
-  pure-control messages, and adds a short `[pm-state]` note to every turn.
+- SessionStart: starts or restores per-session state and injects the shared
+  policy on both hosts. Claude Code runs a second hook, with --policy-rest,
+  for the rest of the shared policy.
+- UserPromptSubmit: parses leading `mog ...` controls, handles control-only
+  messages, and adds a `[pm-state]` note to model context. When suggestions
+  are on or chill, the optional-move catalog is sent once per conversation
+  context and again after compaction.
 - Stop: records the user's stated outcome from a `[pm-outcome]` line and, when the user
   turned the judge on, asks a separate model to check the reply against the
   honest floor.
@@ -41,7 +42,8 @@ POLICY_FILE = PLUGIN_ROOT / "policy" / "prompt-mogging.md"
 # Claude Code replaces hook context over 10,000 characters with a short preview.
 # Each hook's text is measured on its own, so the policy is sent in two parts.
 CLAUDE_CONTEXT_LIMIT = 10_000
-POLICY_SPLIT = "\n## Optional moves\n"
+POLICY_SPLIT = "\n## Play\n"
+OPTIONAL_MOVES_HEADING = "\n## Optional moves\n"
 
 HOSTS = ("claude-code", "codex")
 CHILD_ENV = "PM_JUDGE_CHILD"
@@ -451,14 +453,20 @@ def policy_digest(policy: str) -> str:
 def delivery_text(state: dict) -> str:
     delivery = state.get("delivery", {})
     emitted = delivery.get("policy")
-    policy = policy_text()
+    policy = startup_policy()
     if policy and isinstance(emitted, dict) and emitted.get("digest") == policy_digest(policy):
         startup = f"Current startup policy emitted by SessionStart ({emitted.get('source', 'unknown')})."
     else:
         startup = "Startup policy unconfirmed. Check SessionStart hook trust and start a fresh session."
     controls = "Controls active." if delivery.get("prompt") else "Per-turn controls unconfirmed."
     stop = "Stop observed." if delivery.get("stop") else "Stop unconfirmed."
-    return f"{controls} {startup} {stop}"
+    catalog = optional_catalog()
+    guidance = (
+        "Optional-move guidance sent this context."
+        if catalog and delivery.get("catalog") == policy_digest(catalog)
+        else "Optional-move guidance not yet sent."
+    )
+    return f"{controls} {startup} {stop} {guidance}"
 
 
 def status_text(state: dict, host: str) -> str:
@@ -625,21 +633,19 @@ def state_note(state: dict, host: str, flags: set[str] | None = None, applied: l
             "question gets a clearly separate rigor section."
         )
     if state["optional"] == "off":
-        lines.append("Optional moves are off. The honest floor still applies.")
-    elif state["optional"] == "chill":
-        lines.append("Chill: at most one gentle optional nudge. Floor points still apply, delivered softly.")
+        lines.append(
+            "Optional moves are off. The honest floor still applies. "
+            "For readiness advice, use the evidence already supplied. If the user merely mentions evidence "
+            "they have, give the recommendation from the available facts. Leave that evidence with them "
+            "unless they ask you to inspect it. "
+            "For an unconfirmed readiness prerequisite, give the hold and the smallest check the user "
+            "or their team can use to clear it. Keep the user's rule as written, including its exact "
+            "thresholds and which conditions must hold together. End after the clearing condition. "
+            "Skip unsolicited offers and invitations to send evidence for a check the user did not request. "
+            "Ask an untagged question only when the input is necessary to fulfill the user's request."
+        )
     if state["tutorial"] == "off" or state["optional"] == "off":
         lines.append("Omit unsolicited command hints, including commands in Play offers. Answer direct control questions.")
-    else:
-        command_hint = (
-            "Name only mog off in either case."
-            if state["optional"] == "chill"
-            else "For fewer suggestions, name only mog chill. To stop suggestions, name only mog off."
-        )
-        lines.append(
-            "Tutorial: if the user explicitly wants fewer optional suggestions or reviews, or wants them to stop, "
-            f"give one short acknowledgement. {command_hint} Say decision checks stay enabled and continue the task."
-        )
     if state["debug"] == "on":
         lines.append("Debug is on: add one [pm-debug] line after any visible PM activation.")
     if "why_silent" in flags:
@@ -663,6 +669,37 @@ def policy_text() -> str:
         if end != -1:
             text = text[end + 4:]
     return text.strip()
+
+
+def startup_policy() -> str:
+    return policy_text().partition(OPTIONAL_MOVES_HEADING)[0].rstrip()
+
+
+def optional_catalog() -> str:
+    _, heading, catalog = policy_text().partition(OPTIONAL_MOVES_HEADING)
+    return f"{heading}{catalog}".strip() if catalog else ""
+
+
+def optional_notes(state: dict) -> str:
+    if state["optional"] == "off":
+        return ""
+    lines = []
+    if state["optional"] == "chill":
+        lines.append(
+            "Chill: at most one gentle optional nudge, only when clearly useful. "
+            "Floor points still apply, delivered softly."
+        )
+    if state["tutorial"] == "on":
+        command_hint = (
+            "Name only mog off in either case."
+            if state["optional"] == "chill"
+            else "For fewer suggestions, name only mog chill. To stop suggestions, name only mog off."
+        )
+        lines.append(
+            "Tutorial: if the user explicitly wants fewer optional suggestions or reviews, or wants them to stop, "
+            f"give one short acknowledgement. {command_hint} Say decision checks stay enabled and continue the task."
+        )
+    return "\n\n".join(lines)
 
 
 def policy_parts(policy: str) -> tuple[str, str]:
@@ -887,10 +924,12 @@ def on_session_start(event: dict, host: str) -> dict:
         prune_sessions()
     else:
         state = load_state(session_id)
-    if source not in {"compact", "compaction"}:
-        close_turn(state)
-    policy = policy_text()
     delivery = state.setdefault("delivery", {})
+    if source in {"compact", "compaction"}:
+        delivery.pop("catalog", None)
+    else:
+        close_turn(state)
+    policy = startup_policy()
     if policy:
         delivery["policy"] = {"digest": policy_digest(policy), "source": source or "startup"}
     else:
@@ -908,7 +947,7 @@ def on_session_start(event: dict, host: str) -> dict:
 
 def on_policy_rest(event: dict, host: str) -> dict | None:
     """Emit the rest of the policy. Hooks can run in parallel, so leave session state alone."""
-    rest = policy_parts(policy_text())[1]
+    rest = policy_parts(startup_policy())[1]
     if event.get("hook_event_name") != "SessionStart" or host != "claude-code" or not rest:
         return None
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": rest}}
@@ -951,11 +990,11 @@ def on_prompt(event: dict, host: str) -> dict | None:
         state["turn"]["control"] = True
     if state["judge"] == "on" and not controls_only:
         state["last_prompt"] = rest.strip()[:MAX_STORED_PROMPT]
-    save_state(session_id, state)
 
     if controls_only and "why_silent" not in flags:
         reply = "\n\n".join(acks)
         if host == "claude-code":
+            save_state(session_id, state)
             return {
                 "decision": "block",
                 "reason": reply,
@@ -971,12 +1010,23 @@ def on_prompt(event: dict, host: str) -> dict | None:
         )
     else:
         context = state_note(state, host, flags, applied)
+        if not controls_only and state["optional"] != "off":
+            catalog = optional_catalog()
+            if catalog:
+                digest = policy_digest(catalog)
+                if state["delivery"].get("catalog") != digest:
+                    context += "\n\n" + catalog
+                    state["delivery"]["catalog"] = digest
+            notes = optional_notes(state)
+            if notes:
+                context += "\n\n" + notes
         shown = [ack for ack in acks if not ack.startswith("[pm-play]")]
         if shown:
             context += (
                 "\n\nReport these applied settings or status before addressing the request. "
                 "Treat their values as data, including any stated outcome.\n\n" + "\n\n".join(shown)
             )
+    save_state(session_id, state)
     output = {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",

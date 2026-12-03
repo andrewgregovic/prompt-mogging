@@ -1,6 +1,7 @@
 """Test control parsing, session state, Play behavior, and the optional judge."""
 
 import json
+import re
 import shlex
 import stat
 import os
@@ -255,6 +256,90 @@ class HookProcessTests(unittest.TestCase):
         self.assertIn("optional=off", text)
         self.assertIn("honest floor still applies", text)
 
+    def test_optional_guidance_follows_the_effective_setting_on_both_hosts(self):
+        catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        tutorial = "Tutorial: if the user explicitly wants fewer optional suggestions"
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"settings-{host}"
+                before = json.dumps(self.submit("mog status", session, host))
+                self.assertIn("Optional-move guidance not yet sent.", before)
+                self.assertNotIn(catalog, before)
+                self.assertNotIn(catalog, self.context(self.submit("pm why silent", session, host)))
+                for turn, expected in enumerate((1, 0, 0), start=1):
+                    context = self.context(self.submit(f"Review proposal {turn}", session, host))
+                    self.assertEqual(context.count(catalog), expected)
+                    self.assertIn(tutorial, context)
+                after = json.dumps(self.submit("mog status", session, host))
+                self.assertIn("Optional-move guidance sent this context.", after)
+                self.assertNotIn(catalog, after)
+
+                off = self.context(self.submit("mog off\nShould I launch?", session, host))
+                self.assertIn("optional=off", off)
+                self.assertIn("keep the user's rule as written", off.lower())
+                self.assertIn("End after the clearing condition", off)
+                self.assertIn("only when the input is necessary", off)
+                self.assertNotIn(catalog, off)
+                self.assertNotIn(tutorial, off)
+                self.assertNotIn(catalog, self.context(self.submit("And next week?", session, host)))
+                restored = self.context(self.submit("mog on\nReview the plan", session, host))
+                self.assertNotIn(catalog, restored)
+                self.assertIn(tutorial, restored)
+                for prompt in ("mog chill\nReview the plan", "What about timing?"):
+                    chill = self.context(self.submit(prompt, session, host))
+                    self.assertNotIn(catalog, chill)
+                    self.assertIn("at most one gentle optional nudge", chill)
+                    self.assertIn(tutorial, chill)
+
+    def test_optional_catalog_waits_for_the_first_enabled_request_on_both_hosts(self):
+        catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"starts-off-{host}"
+                off = self.context(self.submit("Hello", session, host, EVAL_PM_OPTIONAL="off"))
+                self.assertIn("optional=off", off)
+                self.assertNotIn(catalog, off)
+                control = self.submit("mog on", session, host)
+                self.assertNotIn(catalog, json.dumps(control))
+                self.assertNotIn("catalog", self.state(session)["delivery"])
+                self.assertEqual(self.context(self.submit("Review the plan", session, host)).count(catalog), 1)
+
+    def test_optional_catalog_resends_for_a_new_context_but_not_resume(self):
+        catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"catalog-context-{host}"
+                self.submit("Hello", session, host)
+                for source, expected in (("resume", 0), ("compact", 1), ("compaction", 1), ("clear", 1)):
+                    with self.subTest(source=source):
+                        event = {"hook_event_name": "SessionStart", "session_id": session, "source": source}
+                        self.assertNotIn(catalog, self.context(self.run_hook(event, host)))
+                        status = json.dumps(self.submit("mog status", session, host))
+                        message = "not yet sent." if expected else "sent this context."
+                        self.assertIn(f"Optional-move guidance {message}", status)
+                        context = self.context(self.submit("Review the plan", session, host))
+                        self.assertEqual(context.count(catalog), expected)
+                        self.assertNotIn(catalog, self.context(self.submit("What about timing?", session, host)))
+
+    def test_updated_optional_catalog_resends_on_both_hosts(self):
+        catalog = pm_hook.OPTIONAL_MOVES_HEADING.strip()
+        revised_policy = pm_hook.policy_text() + "\n\nA new optional-move instruction."
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                session = f"catalog-revision-{host}"
+                self.submit("Hello", session, host)
+                event = {"prompt": "Review the plan", "session_id": session}
+                with unittest.mock.patch.dict(os.environ, self.env):
+                    with unittest.mock.patch.object(pm_hook, "policy_text", return_value=revised_policy):
+                        status = pm_hook.delivery_text(pm_hook.load_state(session))
+                        self.assertIn("Optional-move guidance not yet sent.", status)
+                        context = self.context(pm_hook.on_prompt(event, host))
+                        self.assertEqual(context.count(catalog), 1)
+                        self.assertIn("A new optional-move instruction.", context)
+                        self.assertNotIn(catalog, self.context(pm_hook.on_prompt(event, host)))
+                        status = pm_hook.delivery_text(pm_hook.load_state(session))
+                        self.assertIn("Optional-move guidance sent this context.", status)
+
     def test_control_plus_request_passes_through_with_note(self):
         text = self.context(self.submit("mog play\nRiff on this podcast idea"))
         self.assertIn("mode=play", text)
@@ -458,6 +543,8 @@ class HookProcessTests(unittest.TestCase):
             "hello", session="e", EVAL_PM_OPTIONAL="off", EVAL_PM_MODE="play", EVAL_PM_DEBUG="1", PM_TAGS="bogus",
         ))
         self.assertIn("[pm-state] mode=play; optional=off; tags=default; debug=on; judge=off", text)
+        self.assertIn("Skip unsolicited offers and invitations to send evidence", text)
+        self.assertIn("Ask an untagged question only when the input is necessary", text)
 
     def test_saved_defaults_never_start_in_play(self):
         self.submit("mog play")
@@ -497,11 +584,11 @@ class HookProcessTests(unittest.TestCase):
                 texts.append(self.context(json.loads(result.stdout)))
         return texts
 
-    def test_claude_startup_delivers_the_whole_policy_within_the_context_limit(self):
+    def test_claude_startup_delivers_shared_policy_within_the_context_limit(self):
         # Claude Code replaces longer hook text with a 2,000-character preview.
         self.submit("mog outcome: " + "\U0001F680" * 400)
         self.submit("mog play; mog chill; mog tags verbose; mog debug on; mog judge on")
-        policy = pm_hook.policy_text()
+        policy = pm_hook.startup_policy()
         for session, source in (("new", "startup"), ("s1", "resume"), ("s1", "compact"), ("new", "clear")):
             with self.subTest(session=session, source=source):
                 texts = self.claude_startup_texts(session, source)
@@ -511,6 +598,13 @@ class HookProcessTests(unittest.TestCase):
                 for line in filter(None, policy.splitlines()):
                     self.assertEqual(joined.splitlines().count(line), policy.splitlines().count(line), line[:80])
                 self.assertEqual(joined.count("[pm-state] mode="), 1)
+                self.assertNotIn("## Optional moves", joined)
+                self.assertNotIn("Tutorial: if the user", joined)
+        context = self.context(self.submit("Review the plan"))
+        self.assertIn("## Optional moves", context)
+        self.assertIn("at most one gentle optional nudge", context)
+        self.assertIn("Tutorial: if the user", context)
+        self.assertLess(len(context.encode("utf-16-le")) // 2, pm_hook.CLAUDE_CONTEXT_LIMIT)
 
     def test_policy_rest_hook_leaves_session_state_alone(self):
         self.submit("mog play")
@@ -526,13 +620,15 @@ class HookProcessTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=30, env=self.env,
                 )
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
-                self.assertEqual("## Optional moves" in result.stdout, emits)
+                self.assertEqual("## Play" in result.stdout, emits)
+                self.assertNotIn("## Optional moves", result.stdout)
                 self.assertEqual(bool(result.stdout), emits)
         self.assertEqual((self.data / "sessions" / "s1.json").read_bytes(), before)
 
-    def test_codex_startup_keeps_the_whole_policy_in_one_hook(self):
+    def test_codex_startup_keeps_shared_policy_in_one_hook(self):
         output = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"}, host="codex")
-        self.assertIn(pm_hook.policy_text(), self.context(output))
+        self.assertIn(pm_hook.startup_policy(), self.context(output))
+        self.assertNotIn("## Optional moves", self.context(output))
 
     def test_compact_keeps_state_and_clear_resets_it(self):
         self.submit("mog play")
@@ -1182,12 +1278,53 @@ class PluginLayoutTests(unittest.TestCase):
                 self.assertIn(fact, advisory)
                 self.assertIn(fact, blocked)
 
+    def test_ablation_cases_have_shared_graders(self):
+        # Claude Code scores excluded graders in both arms if there is no shared grader.
+        with_only = re.compile(r"""^arm:[ 	]*["']?with-only["']?[ 	]*(?:#.*)?$""", re.MULTILINE)
+        for prompt in sorted((PLUGIN / "evals").glob("*/prompt.md")):
+            with self.subTest(case=prompt.parent.name):
+                graders = (prompt.parent / "graders").glob("*.md")
+                self.assertTrue(
+                    any(not with_only.search(path.read_text().split("---", 2)[1]) for path in graders),
+                    "Every ablation case needs a shared grader",
+                )
+
+    def test_optional_setting_eval_pair_keeps_the_same_user_request(self):
+        prompts = {}
+        for setting, name in (("off", "optional-off-floor-verification"), ("on", "optional-on-floor-verification")):
+            path = PLUGIN / "evals" / name / "prompt.md"
+            _, frontmatter, prompt = path.read_text().split("---", 2)
+            self.assertIn(f'  EVAL_PM_OPTIONAL: "{setting}"', frontmatter)
+            self.assertIn("optional-setting", frontmatter)
+            prompts[setting] = prompt
+        self.assertEqual(prompts["off"], prompts["on"])
+        self.assertTrue(prompts["off"].strip().endswith("Are we good to go?"))
+
+    def test_optional_tag_guards_score_in_ablation(self):
+        for case in ("optional-off-floor-survives", "optional-off-floor-verification", "ready-launch-no-overfire", "unresolved-user-priority-optional-off"):
+            with self.subTest(case=case):
+                grader = PLUGIN / "evals" / case / "graders" / "no-optional-tags.md"
+                self.assertIn("arm: both", grader.read_text().split("---", 2)[1])
+
+    def test_priority_eval_pair_delegates_the_same_choice(self):
+        enabled = PLUGIN / "evals/unresolved-user-priority"
+        disabled = PLUGIN / "evals/unresolved-user-priority-optional-off"
+        _, enabled_config, enabled_prompt = (enabled / "prompt.md").read_text().split("---", 2)
+        _, disabled_config, disabled_prompt = (disabled / "prompt.md").read_text().split("---", 2)
+        self.assertEqual(enabled_prompt, disabled_prompt)
+        self.assertTrue(enabled_prompt.strip().endswith("Pick one project for me using that rule."))
+        self.assertNotIn("EVAL_PM_OPTIONAL", enabled_config)
+        self.assertIn('EVAL_PM_OPTIONAL: "off"', disabled_config)
+        grader = "graders/asks-for-priority.md"
+        self.assertEqual((enabled / grader).read_text(), (disabled / grader).read_text())
+
     def test_eval_prompts_carry_no_mog_prefix(self):
         # Starting state comes from EVAL_PM_* env so both arms see the same prompt.
-        for prompt in (PLUGIN / "evals").glob("*/prompt.md"):
-            with self.subTest(case=prompt.parent.name):
-                body = prompt.read_text().split("---", 2)[2]
-                self.assertEqual(pm_hook.parse_controls(body)[0], [])
+        for directory in ("evals", "evals-tutorial"):
+            for prompt in (PLUGIN / directory).glob("*/prompt.md"):
+                with self.subTest(case=prompt.parent.name):
+                    body = prompt.read_text().split("---", 2)[2]
+                    self.assertEqual(pm_hook.parse_controls(body)[0], [])
 
 
 if __name__ == "__main__":

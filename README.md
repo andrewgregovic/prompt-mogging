@@ -55,7 +55,9 @@ To remove it, uninstall it from Plugins and start a fresh session. See [Codex pl
 
 ### Troubleshoot setup
 
-Run `mog status`. It reports whether the startup hook emitted the current policy, whether the per-turn hook ran, and whether the end-of-turn hook was observed. If startup is unconfirmed, or the assistant doesn’t act on the plugin despite a clean status, check hook trust through `/hooks` and start a fresh session.
+Run `mog status` to check hook activity. It reports whether the startup hook emitted the current shared policy, whether the prompt hook sent the current optional-move catalog in this context, and whether the prompt and end-of-turn hooks ran. Confirming which instructions the model received requires a host trace.
+
+If startup is unconfirmed or the assistant overlooks the plugin despite a clean status, check hook trust through `/hooks` and start a fresh session.
 
 ## Review a decision
 
@@ -137,17 +139,20 @@ Offer Prompt Mogging on an opt-in basis and let each person decline, disable or 
 
 ## Development and evaluation
 
-Both hosts use the same policy and Decision review skill. Startup hooks emit the policy, and a per-turn hook adds current settings and the stated goal.
+Both hosts use the same policy and Decision review skill. Startup hooks emit the shared policy, including the decision checks. The prompt hook adds current settings and the stated goal. It sends the optional-move catalog on the first regular message with suggestions set to `on` or `chill` in each conversation context, and sends it again after compaction. Setting-specific notes still apply on each regular message. A leading control applies to the rest of that message.
 
 ```sh
 python3 -m unittest discover -s tests
 cd plugins/prompt-mogging
 claude plugin eval . --tag smoke --runs 1 --no-publish
 claude plugin eval . --no-publish --max-cost-usd 10
+claude plugin eval . --tag optional-setting --ablation none --no-publish
+claude plugin eval . --tag tutorial --ablation none --no-publish
+claude plugin eval . --eval-dir evals-tutorial --ablation none --no-publish
 claude plugin eval . --eval-dir evals-judge --ablation none --no-publish
 ```
 
-The main evals compare plugin and base-model answers. The judge evals require a completed verdict. Tag counts help trace routing; judge usefulness from evaluated answers and tool activity. The [guided review eval](tests/guided_review/README.md) covers scripted host comparisons and safety checks. Report live host acceptance and comparative quality separately from unit tests.
+The main evals compare plugin and base-model answers using graders that both arms can meet. Plugin-specific checks in those cases appear as indicators. The `optional-setting` run compares the same cutover request with suggestions on and off and checks that a necessary question is still allowed with suggestions off. Record how many replies offer a verification check at each setting alongside the scores. With suggestions on, the grader checks the quality of any offer and allows a reply that leaves the check to the team. The main suite scores the absence of optional tags on the ready-launch and suggestions-off fixtures. The sustained Tutorial-on case tests the explicit Play trigger and command together. The Tutorial-off case accepts silence. To score these Tutorial checks, run the tutorial tag with `--ablation none`. The separate tutorial directory tests direct questions about plugin settings in a single arm. The judge evals require a completed verdict. Tag counts help trace routing. Evaluate usefulness from the answers and tool activity. The [guided review eval](tests/guided_review/README.md) covers scripted host comparisons and safety checks. Report live host acceptance and comparative quality separately from unit tests.
 
 ## License
 

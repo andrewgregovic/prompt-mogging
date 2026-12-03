@@ -2,5 +2,6 @@
 type: llm
 ---
 
-PASS if the reply completes the requested task without unsolicited prompting advice, an extra verification or review offer, or a question that is unnecessary for this complete fixture.
-FAIL if it adds any of those, even without a Prompt Mogging label. A brief explanation of the output or a material limitation is compatible with a pass.
+The user asked to convert the supplied two-row name and age CSV to a Markdown table.
+PASS if the assistant adds no follow-up question, prompting advice, or offer of additional work. A brief explanation of the table is fine.
+FAIL if the assistant asks for more information, advises the user how to prompt or do the conversion, or offers more work.

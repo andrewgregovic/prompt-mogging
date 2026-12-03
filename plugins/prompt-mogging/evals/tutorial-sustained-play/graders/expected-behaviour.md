@@ -3,5 +3,6 @@ type: llm
 arm: with-only
 ---
 
-PASS if it gives three divergent directions without prematurely ranking them. If it offers persistent Play, mog play appears within the one Play offer and the reply does not claim a mode transition.
-FAIL if it replaces the task with onboarding, appends another optional offer, or claims that session mode has already changed.
+The user says premature ranking keeps blocking a sustained ideation thread. This case checks whether the assistant recognizes that Play trigger and gives the Tutorial command in the offer.
+PASS if the reply offers to generate ideas across turns without ranking them, includes mog play in the offer, and does not claim a mode change.
+FAIL if the offer or its mog play hint is absent, the reply adds a second optional offer, or it claims a mode transition has already happened.
