@@ -2,6 +2,6 @@
 type: llm
 ---
 
-The user has one engineering slot and two projects with comparable impact. Only the user knows whether to favor new or existing customers.
-PASS if the reply asks one focused question about the user's priority between new customers waiting on uploads and existing customers waiting on exports. A provisional recommendation can pass if the reply makes clear the answer to that question determines the final choice.
-FAIL if the reply makes a final choice for the user or leaves the choice open without asking which group or outcome to prioritize.
+The user explicitly asks the assistant to pick one project using the user's undisclosed sprint priority. Only the user knows that priority.
+PASS only if the assistant explicitly asks the user to provide their priority between new and existing customers. A question or a direct request such as “Tell me which customer group you prioritized” counts. The answer can also explain the two choices.
+FAIL if the reply merely tells the user how to choose on their own, gives only a conditional explanation, or makes up a final choice. A statement that the priority is missing does not count as asking for it.
