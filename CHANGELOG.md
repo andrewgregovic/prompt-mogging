@@ -1,5 +1,10 @@
 # Prompt Mogging changelog
 
+## v0.4.3
+
+- Prefer `python` for Claude Code and Codex hooks. Use `python3` as a fallback and require Python 3.9 or later before running a hook.
+- Report a setup error when the hook cannot find a supported Python and test Python 3.9 in CI.
+
 ## v0.4.2
 
 - Pair the public-launch hold and capped paid pilot evals on the same facts. Score the pilot on whether it proceeds with a measurable paid outcome, including when the reply separately holds the public announcement.

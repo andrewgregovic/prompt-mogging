@@ -155,7 +155,8 @@ class ClaudeIsolationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             packages = eval_runner.prepare_arms(Path(temp), ["guided", "guided-clarify"], eval_runner.BASELINE)
             for arm in ("guided", "guided-clarify"):
-                hooks = packages[arm] / "plugins" / "prompt-mogging" / "hooks" / "hooks.json"
+                plugin = packages[arm] / "plugins" / "prompt-mogging"
+                hooks = plugin / "hooks" / "hooks.json"
                 commands = [
                     hook["command"]
                     for groups in json.loads(hooks.read_text())["hooks"].values()
@@ -164,7 +165,8 @@ class ClaudeIsolationTests(unittest.TestCase):
                 with self.subTest(arm=arm):
                     self.assertTrue(commands)
                     self.assertTrue(all("--data-dir" not in command for command in commands))
-                    self.assertTrue(all("pm_hook.py" in command for command in commands))
+                    self.assertTrue(all("/scripts/run-hook.sh" in command for command in commands))
+                    self.assertTrue((plugin / "scripts" / "run-hook.sh").is_file())
         source = json.loads((eval_runner.PLUGIN / "hooks" / "hooks.json").read_text())
         self.assertIn(eval_runner.CLAUDE_DATA_ARG, source["hooks"]["Stop"][0]["hooks"][0]["command"])
 
@@ -176,7 +178,7 @@ class ClaudeIsolationTests(unittest.TestCase):
             plugin = Path(temp)
             (plugin / "hooks").mkdir()
             (plugin / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"Stop": [
-                {"hooks": [{"type": "command", "command": "python3 hook.py --data-dir /elsewhere"}]}
+                {"hooks": [{"type": "command", "command": "sh run-hook.sh --data-dir /elsewhere"}]}
             ]}}))
             with self.assertRaises(ValueError):
                 eval_runner.use_case_state(plugin)

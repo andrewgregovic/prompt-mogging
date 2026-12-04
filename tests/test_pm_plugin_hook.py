@@ -1,10 +1,9 @@
 """Test control parsing, session state, Play behavior, and the optional judge."""
 
 import json
-import re
-import shlex
-import stat
 import os
+import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -572,18 +571,20 @@ class HookProcessTests(unittest.TestCase):
     def claude_startup_texts(self, session, source):
         """Run every Claude Code SessionStart command in hooks.json, as the host would."""
         config = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())
+        env = {**self.env, "CLAUDE_PLUGIN_ROOT": str(PLUGIN), "CLAUDE_PLUGIN_DATA": str(self.data)}
         texts = []
         for group in config["hooks"]["SessionStart"]:
             for hook in group["hooks"]:
                 result = subprocess.run(
-                    [sys.executable, "-B", str(HOOK), *shlex.split(hook["command"])[2:]],
+                    hook["command"], shell=True,
                     input=json.dumps({"hook_event_name": "SessionStart", "session_id": session, "source": source}),
-                    capture_output=True, text=True, timeout=30, env=self.env,
+                    capture_output=True, text=True, timeout=30, env=env,
                 )
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 texts.append(self.context(json.loads(result.stdout)))
         return texts
 
+    @unittest.skipUnless(os.name == "posix", "POSIX hook commands")
     def test_claude_startup_delivers_shared_policy_within_the_context_limit(self):
         # Claude Code replaces longer hook text with a 2,000-character preview.
         self.submit("mog outcome: " + "\U0001F680" * 400)
@@ -629,6 +630,56 @@ class HookProcessTests(unittest.TestCase):
         output = self.run_hook({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"}, host="codex")
         self.assertIn(pm_hook.startup_policy(), self.context(output))
         self.assertNotIn("## Optional moves", self.context(output))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX hook commands")
+    def test_codex_hook_selects_an_interpreter_with_the_minimum_version(self):
+        config = json.loads((PLUGIN / "hooks" / "codex-hooks.json").read_text())
+        command = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        event = {"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"}
+        for python, python3, expected in (
+            ((3, 13), (3, 9), "python"),
+            (None, (3, 9), "python3"),
+            ((3, 8), (3, 9), "python3"),
+            ((3, 8), (2, 7), None),
+            (None, None, None),
+        ):
+            with self.subTest(python=python, python3=python3):
+                with tempfile.TemporaryDirectory(dir=self.temp) as directory:
+                    bin_dir = Path(directory)
+                    (bin_dir / "sh").symlink_to("/bin/sh")
+                    selected = bin_dir / "selected"
+                    for name, version in (("python", python), ("python3", python3)):
+                        if version is None:
+                            continue
+                        interpreter = bin_dir / name
+                        interpreter.write_text(
+                            '#!/bin/sh\n'
+                            'if [ "$1" = "-c" ]; then\n'
+                            f'    exec "$PM_TEST_PYTHON" -c "import sys; sys.version_info = {version!r}; $2"\n'
+                            'fi\n'
+                            'printf "%s\\n" "${0##*/}" >> "$PM_TEST_SELECTED"\n'
+                            'exec "$PM_TEST_PYTHON" "$@"\n'
+                        )
+                        interpreter.chmod(0o755)
+                    data_dir = bin_dir / "hook data"
+                    env = {
+                        **self.env, "PATH": str(bin_dir), "PLUGIN_ROOT": str(PLUGIN), "PLUGIN_DATA": str(data_dir),
+                        "PM_TEST_PYTHON": sys.executable, "PM_TEST_SELECTED": str(selected),
+                    }
+                    result = subprocess.run(
+                        command, shell=True, input=json.dumps(event), capture_output=True, text=True, timeout=30, env=env,
+                    )
+                    if expected is None:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("Prompt Mogging requires Python 3.9 or later", result.stderr)
+                        self.assertFalse(selected.exists())
+                        self.assertFalse(data_dir.exists())
+                    else:
+                        self.assertEqual((result.returncode, result.stderr), (0, ""))
+                        self.assertEqual(selected.read_text().splitlines(), [expected])
+                        self.assertIn(pm_hook.startup_policy(), self.context(json.loads(result.stdout)))
+                        self.assertTrue((data_dir / "sessions" / "s1.json").is_file())
 
     def test_compact_keeps_state_and_clear_resets_it(self):
         self.submit("mog play")

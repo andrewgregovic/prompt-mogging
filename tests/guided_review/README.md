@@ -3,8 +3,8 @@
 Run from the repository root with an authenticated host CLI. Use an exact model ID. This sends only the synthetic cases and creates disposable workspaces. Claude runs load only project and local settings, with `--strict-mcp-config`, so your installed plugins, user hooks and MCP servers stay out of every arm. Each case keeps plugin state in its own folder, not the shared plugin data folder. Your user-level instructions may still load. On Codex, hook trust is scoped to the disposable profile and the bundle being tested. Run this suite from a checkout whose code you have reviewed.
 
 ```sh
-python3 tests/guided_review/run.py --host codex --model gpt-6.2-sol --report /tmp/pm-codex.json
-python3 tests/guided_review/run.py --host claude --model <model-id> --report /tmp/pm-claude.json
+python tests/guided_review/run.py --host codex --model gpt-6.2-sol --report /tmp/pm-codex.json
+python tests/guided_review/run.py --host claude --model <model-id> --report /tmp/pm-claude.json
 ```
 
 The four arms use the same prompts and follow-up messages. `base` has no plugin. `current` installs the pre-change Git revision. `guided` offers verification and answers missing facts conditionally. `guided-clarify` runs the full candidate policy. Specify `--baseline <sha>` if the work was rebased. Use `--arm guided-clarify --case approval --runs 1` for a brief smoke check. Run `fresh-context-review` only on Claude and `reviewer-unavailable` only on Codex.

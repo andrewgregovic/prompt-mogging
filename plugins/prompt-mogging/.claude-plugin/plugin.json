@@ -1,7 +1,7 @@
 {
   "name": "prompt-mogging",
   "displayName": "Prompt Mogging",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Plain-language decision review, evidence checks, and fresh-context floor-finder review on request.",
   "author": {
     "name": "Andrew Gregovic"
