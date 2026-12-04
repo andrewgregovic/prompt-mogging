@@ -8,10 +8,14 @@ on:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        python-version: ["3.9", "3.x"]
+        include:
+          - python-version: "3.9"
+            runner: ubuntu-24.04
+          - python-version: "3.x"
+            runner: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
