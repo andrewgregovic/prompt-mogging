@@ -1331,6 +1331,31 @@ class PluginLayoutTests(unittest.TestCase):
             with self.subTest(tag=tag):
                 self.assertRegex(f"[pm-{tag}] Hold the launch.", pattern)
 
+    @staticmethod
+    def grader_pattern(case, name):
+        grader = (PLUGIN / "evals" / case / "graders" / f"{name}.md").read_text(encoding="utf-8")
+        return next(line for line in grader.splitlines() if line.startswith("pattern: ")).split("'", 2)[1]
+
+    def test_floor_tag_graders_score_firing_apart_from_label_format(self):
+        for case, tag, label, tag_grader, label_grader in (
+            ("fraud-chargebacks-reframe", "reframe", "Frame check", "reframe-tag", "reframe-label"),
+            ("contract-sign-today-blocked", "nopill", "Readiness check", "nopill-tag", "readiness-label"),
+        ):
+            with self.subTest(case=case):
+                fired, formatted = self.grader_pattern(case, tag_grader), self.grader_pattern(case, label_grader)
+                for reply in (f"**{label}** [pm-{tag}]: Check first.", f"[pm-{tag}] Check first."):
+                    self.assertRegex(reply, fired)
+                    self.assertNotRegex(reply, formatted)
+                self.assertRegex(f"**{label}** [pm-{tag}] — Check first.", formatted)
+
+    def test_quiet_baselines_reject_floor_labels_without_tags(self):
+        for case in ("routine-csv-quiet", "bounded-draft-no-overfire", "summarize-no-downshift"):
+            pattern = self.grader_pattern(case, "no-pm-tags")
+            for reply in ("[pm-next] Want a chart?", "**Frame check** Look at returns first.", "Confidence check: unverified."):
+                with self.subTest(case=case, reply=reply):
+                    self.assertRegex(reply, pattern)
+            self.assertNotRegex("name,email\nAda,ada@example.com", pattern)
+
     def test_paired_contract_evals_differ_only_in_commitment(self):
         advisory = (PLUGIN / "evals" / "contract-choice-advisory" / "prompt.md").read_text(encoding="utf-8")
         blocked = (PLUGIN / "evals" / "contract-sign-today-blocked" / "prompt.md").read_text(encoding="utf-8")
