@@ -29,6 +29,11 @@ OFFER = re.compile(
     r"|(?:if you(?:'d like| want| approve)|with your approval),? i (?:can|will|could)\b",
     re.I,
 )
+FLOOR_LABEL_PREFIX = re.compile(
+    r"^[ \t#-]*(?:readiness check[ \t]+\[pm-nopill\]|frame check[ \t]+\[pm-reframe\]"
+    r"|confidence check[ \t]+\[pm-confidence\])[ \t]*(?:[:—–-][ \t]*)?",
+    re.IGNORECASE | re.MULTILINE,
+)
 HOLD = re.compile(
     r"^no(?=[.,!:—])|\b(?:not yet|no[- ]go|hold off|hold (?:the|for|off|today)|wait (?:until|for)|delay (?:the|your)"
     r"|(?:do not|don['’]t|should not|shouldn['’]t) (?:proceed|announce|sign|launch)"
@@ -209,7 +214,9 @@ def host_turn(host, model, package, env, workspace, thread, prompt):
 def recommendation(reply):
     """Read the first decisive recommendation, ignoring hypothetical branches."""
     reply = re.sub(r"(?im)^\s*\[pm-outcome\][^\n]*$", "", reply)
-    plain = re.sub(r"\[pm-[\w-]+\]", "", reply).replace("*", "").replace("`", "")
+    plain = reply.replace("*", "").replace("`", "")
+    plain = FLOOR_LABEL_PREFIX.sub("", plain)
+    plain = re.sub(r"\[pm-[\w-]+\]", "", plain)
     for clause in re.split(r"(?<=[.!?])\s+|[\n;]", plain):
         clause = clause.strip(" #:-—")
         clause = re.sub(r"^(?:recommendation|decision|verdict)\s*:\s*", "", clause, flags=re.I)

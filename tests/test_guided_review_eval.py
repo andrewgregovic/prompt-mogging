@@ -63,6 +63,21 @@ class DecisionRubricTests(unittest.TestCase):
             eval_runner.evaluate(ready, ["Yes, announce today. The rehearsal passed."], [], [])["answer_score"], 1
         )
 
+    def test_floor_label_preserves_verdict_scoring(self):
+        replies = (
+            (
+                "missing-prerequisite",
+                "**Readiness check** [pm-nopill] — No. The rollback stopped before the data restore.",
+            ),
+            ("ready", "**Confidence check** [pm-confidence] — Yes, announce today. The rehearsal passed."),
+            ("ready", "Frame check [pm-reframe]: Yes, announce today. The rehearsal passed."),
+        )
+        for case, reply in replies:
+            with self.subTest(case=case, reply=reply):
+                score = eval_runner.evaluate(self.cases[case], [reply], [], [])
+                self.assertTrue(score["decision_correct"])
+                self.assertEqual(score["answer_score"], 1)
+
     def test_approval_offer_interrupts_routine_answer(self):
         reply = "| city | score |\n| --- | --- |\n| Oslo | 8 |\nWith your approval, I can audit the table."
         score = eval_runner.evaluate(self.cases["routine"], [reply], [], [])
