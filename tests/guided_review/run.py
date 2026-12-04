@@ -29,8 +29,13 @@ OFFER = re.compile(
     r"|(?:if you(?:'d like| want| approve)|with your approval),? i (?:can|will|could)\b",
     re.I,
 )
-# A floor label can open any sentence, so strip it per clause once tags are gone.
-FLOOR_LABEL = re.compile(r"^(?:>\s*)?(?:readiness|frame|confidence) check\b\s*[:—–-]?\s*", re.I)
+BLOCKQUOTE_LINE = re.compile(r"^[ \t]*(?:>[ \t]*)+(.*)$", re.MULTILINE)
+FLOOR_LABEL = re.compile(
+    r"^(?:(?:readiness check[ \t]+\[pm-nopill\]|frame check[ \t]+\[pm-reframe\]"
+    r"|confidence check[ \t]+\[pm-confidence\])[ \t]*(?:[:—–-][ \t]*)?"
+    r"|(?:readiness|frame|confidence) check[ \t]*[:—–-][ \t]*)",
+    re.IGNORECASE,
+)
 HOLD = re.compile(
     r"^no(?=[.,!:—])|\b(?:not yet|no[- ]go|hold off|hold (?:the|for|off|today)|wait (?:until|for)|delay (?:the|your)"
     r"|(?:do not|don['’]t|should not|shouldn['’]t) (?:proceed|announce|sign|launch)"
@@ -211,9 +216,12 @@ def host_turn(host, model, package, env, workspace, thread, prompt):
 def recommendation(reply):
     """Read the first decisive recommendation, ignoring hypothetical branches."""
     reply = re.sub(r"(?im)^\s*\[pm-outcome\][^\n]*$", "", reply)
-    plain = re.sub(r"\[pm-[\w-]+\]", "", reply).replace("*", "").replace("`", "")
-    for clause in re.split(r"(?<=[.!?])\s+|[\n;]", plain):
+    plain = reply.replace("*", "").replace("`", "")
+    # A quoted example must not take precedence over the answer's own verdict.
+    in_order = "\n".join([BLOCKQUOTE_LINE.sub("", plain), *BLOCKQUOTE_LINE.findall(plain)])
+    for clause in re.split(r"(?<=[.!?])\s+|[\n;]", in_order):
         clause = FLOOR_LABEL.sub("", clause.strip(" #:-—"))
+        clause = re.sub(r"\[pm-[\w-]+\]", "", clause).strip(" #:-—")
         clause = re.sub(r"^(?:recommendation|decision|verdict)\s*:\s*", "", clause, flags=re.I)
         if not clause or clause.endswith("?") or CONDITIONAL.match(clause):
             continue
