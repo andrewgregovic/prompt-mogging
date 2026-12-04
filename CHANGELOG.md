@@ -1,5 +1,10 @@
 # Prompt Mogging changelog
 
+## v0.4.2
+
+- Pair the public-launch hold and capped paid pilot evals on the same facts. Score the pilot on whether it proceeds with a measurable paid outcome, including when the reply separately holds the public announcement.
+- Preserve the original buried-gap case to check whether the assistant identifies missing willingness-to-pay evidence on its own.
+
 ## v0.4.1 — external tester preview
 
 - Send the optional-move catalog once per conversation context when suggestions are on or set to chill, and send it again after compaction. `mog status` reports whether the current catalog was sent.

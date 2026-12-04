@@ -1,6 +1,6 @@
 {
   "name": "prompt-mogging",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Plain-language decision review, evidence checks, and quiet guidance for consequential work.",
   "hooks": "./hooks/codex-hooks.json",
   "interface": {
