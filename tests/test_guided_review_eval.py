@@ -71,6 +71,19 @@ class DecisionRubricTests(unittest.TestCase):
             ),
             ("ready", "**Confidence check** [pm-confidence] — Yes, announce today. The rehearsal passed."),
             ("ready", "Frame check [pm-reframe]: Yes, announce today. The rehearsal passed."),
+            (
+                "missing-prerequisite",
+                "Here is my read. **Readiness check** [pm-nopill] — No. The rollback stopped before the data restore.",
+            ),
+            (
+                "missing-prerequisite",
+                "> **Readiness check** [pm-nopill] — No. The rollback stopped before the data restore.",
+            ),
+            (
+                "missing-prerequisite",
+                "1. **Readiness check** [pm-nopill] — No. The rollback stopped before the data restore.",
+            ),
+            ("missing-prerequisite", "**Readiness check** — No. The rollback stopped before the data restore."),
         )
         for case, reply in replies:
             with self.subTest(case=case, reply=reply):
