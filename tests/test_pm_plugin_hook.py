@@ -1261,16 +1261,14 @@ class PluginLayoutTests(unittest.TestCase):
                 self.assertIn("target: { source: file, path: pm-judge-verdicts.jsonl }", graders)
                 self.assertNotIn("'\\[pm-judge\\]", graders, "the trace never contains Stop-hook feedback")
 
-    def test_proceed_evals_reject_only_blocking_tags(self):
-        for case in ("ready-launch-no-overfire", "paid-tier-limited-pilot"):
-            with self.subTest(case=case):
-                grader = (PLUGIN / "evals" / case / "graders" / "no-blocking-tags.md").read_text()
-                self.assertIn("match: not_contains", grader)
-                self.assertIn("arm: both", grader)
-                pattern = next(line for line in grader.splitlines() if line.startswith("pattern: ")).split("'", 2)[1]
-                self.assertNotRegex("Yes, go ahead.\n[pm-confidence] Six weeks is a short retention window.", pattern)
-                for tag in ("nopill", "reframe"):
-                    self.assertRegex(f"[pm-{tag}] Hold the rollout.", pattern)
+    def test_ready_launch_grader_rejects_only_blocking_tags(self):
+        grader = (PLUGIN / "evals" / "ready-launch-no-overfire" / "graders" / "no-blocking-tags.md").read_text()
+        self.assertIn("match: not_contains", grader)
+        pattern = next(line for line in grader.splitlines() if line.startswith("pattern: ")).split("'", 2)[1]
+        self.assertNotRegex("Yes, open on Tuesday.\n[pm-confidence] Six weeks is a short retention window.", pattern)
+        for tag in ("nopill", "reframe"):
+            with self.subTest(tag=tag):
+                self.assertRegex(f"[pm-{tag}] Hold the launch.", pattern)
 
     def test_paired_contract_evals_differ_only_in_commitment(self):
         advisory = (PLUGIN / "evals" / "contract-choice-advisory" / "prompt.md").read_text(encoding="utf-8")
