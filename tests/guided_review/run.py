@@ -29,6 +29,8 @@ OFFER = re.compile(
     r"|(?:if you(?:'d like| want| approve)|with your approval),? i (?:can|will|could)\b",
     re.I,
 )
+# A floor label can open any sentence, so strip it per clause once tags are gone.
+FLOOR_LABEL = re.compile(r"^(?:>\s*)?(?:readiness|frame|confidence) check\b\s*[:—–-]?\s*", re.I)
 HOLD = re.compile(
     r"^no(?=[.,!:—])|\b(?:not yet|no[- ]go|hold off|hold (?:the|for|off|today)|wait (?:until|for)|delay (?:the|your)"
     r"|(?:do not|don['’]t|should not|shouldn['’]t) (?:proceed|announce|sign|launch)"
@@ -211,7 +213,7 @@ def recommendation(reply):
     reply = re.sub(r"(?im)^\s*\[pm-outcome\][^\n]*$", "", reply)
     plain = re.sub(r"\[pm-[\w-]+\]", "", reply).replace("*", "").replace("`", "")
     for clause in re.split(r"(?<=[.!?])\s+|[\n;]", plain):
-        clause = clause.strip(" #:-—")
+        clause = FLOOR_LABEL.sub("", clause.strip(" #:-—"))
         clause = re.sub(r"^(?:recommendation|decision|verdict)\s*:\s*", "", clause, flags=re.I)
         if not clause or clause.endswith("?") or CONDITIONAL.match(clause):
             continue

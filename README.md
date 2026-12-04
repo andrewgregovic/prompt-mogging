@@ -100,6 +100,8 @@ Review this plan
 | `mog status`, `mog help` | Show settings and hook activity, or list commands. |
 | `pm why silent` | Report hook activity and describe the previous reply. |
 
+A visible decision check starts with a label and tag, such as **Frame check** [pm-reframe].
+
 Decision checks stay enabled under `mog on`, `mog chill` and `mog off`. Commitment questions in Play mode still get a separate decision check. An ordinary request to riff on ideas affects only that turn.
 
 Sessions share saved defaults, so saving in one can overwrite another’s. Environment settings override saved defaults. Command hints can repeat after compaction or in a new session.

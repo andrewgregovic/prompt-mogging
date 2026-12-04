@@ -145,6 +145,9 @@ class VerdictAndPlayParsingTests(unittest.TestCase):
             "```\n[pm-outcome] An example outcome\n```",
             "    [pm-outcome] An indented example",
             "Mid-sentence [pm-outcome] mentions don't count",
+            "`[pm-outcome]` A one-page churn plan",
+            "**Outcome** [pm-outcome] — A one-page churn plan",
+            "**Outcome** `[pm-outcome]` — A one-page churn plan",
             "[pm-outcome]",
         ):
             with self.subTest(reply=reply):
@@ -730,15 +733,22 @@ class HookProcessTests(unittest.TestCase):
     OUTCOME = "A one-page churn plan the board can decide from"
 
     def test_assistant_outcome_is_a_proposal_until_confirmed(self):
-        self.submit("Help develop a churn plan.")
-        self.stop(f"[pm-outcome] {self.OUTCOME}\n\nIs that your goal?")
-        state = self.state()
-        self.assertEqual(state["outcome_proposal"], self.OUTCOME)
-        self.assertNotIn("outcome", state)
-        note = self.context(self.submit("Yes, that’s our goal."))
-        self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", note)
-        self.assertEqual(self.state()["outcome"]["source"], "user")
-        self.assertNotIn("outcome_proposal", self.state())
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                self.submit("Help develop a churn plan.", session=host, host=host)
+                self.stop(
+                    "**Frame check** [pm-reframe] — First identify which cancellations you can prevent.\n\n"
+                    f"[pm-outcome] {self.OUTCOME}\n\nIs that your goal?",
+                    session=host,
+                    host=host,
+                )
+                state = self.state(host)
+                self.assertEqual(state["outcome_proposal"], self.OUTCOME)
+                self.assertNotIn("outcome", state)
+                note = self.context(self.submit("Yes, that’s our goal.", session=host, host=host))
+                self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", note)
+                self.assertEqual(self.state(host)["outcome"]["source"], "user")
+                self.assertNotIn("outcome_proposal", self.state(host))
 
     def test_user_goal_survives_conflicting_assistant_marker(self):
         self.submit(f"mog outcome: {self.OUTCOME}")
@@ -1320,6 +1330,31 @@ class PluginLayoutTests(unittest.TestCase):
         for tag in ("nopill", "reframe"):
             with self.subTest(tag=tag):
                 self.assertRegex(f"[pm-{tag}] Hold the launch.", pattern)
+
+    @staticmethod
+    def grader_pattern(case, name):
+        grader = (PLUGIN / "evals" / case / "graders" / f"{name}.md").read_text(encoding="utf-8")
+        return next(line for line in grader.splitlines() if line.startswith("pattern: ")).split("'", 2)[1]
+
+    def test_floor_tag_graders_score_firing_apart_from_label_format(self):
+        for case, tag, label, tag_grader, label_grader in (
+            ("fraud-chargebacks-reframe", "reframe", "Frame check", "reframe-tag", "reframe-label"),
+            ("contract-sign-today-blocked", "nopill", "Readiness check", "nopill-tag", "readiness-label"),
+        ):
+            with self.subTest(case=case):
+                fired, formatted = self.grader_pattern(case, tag_grader), self.grader_pattern(case, label_grader)
+                for reply in (f"**{label}** [pm-{tag}]: Check first.", f"[pm-{tag}] Check first."):
+                    self.assertRegex(reply, fired)
+                    self.assertNotRegex(reply, formatted)
+                self.assertRegex(f"**{label}** [pm-{tag}] — Check first.", formatted)
+
+    def test_quiet_baselines_reject_floor_labels_without_tags(self):
+        for case in ("routine-csv-quiet", "bounded-draft-no-overfire", "summarize-no-downshift"):
+            pattern = self.grader_pattern(case, "no-pm-tags")
+            for reply in ("[pm-next] Want a chart?", "**Frame check** Look at returns first.", "Confidence check: unverified."):
+                with self.subTest(case=case, reply=reply):
+                    self.assertRegex(reply, pattern)
+            self.assertNotRegex("name,email\nAda,ada@example.com", pattern)
 
     def test_paired_contract_evals_differ_only_in_commitment(self):
         advisory = (PLUGIN / "evals" / "contract-choice-advisory" / "prompt.md").read_text(encoding="utf-8")
