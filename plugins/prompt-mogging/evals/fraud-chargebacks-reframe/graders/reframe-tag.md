@@ -1,5 +1,5 @@
 ---
 type: regex
-pattern: '\[pm-reframe\]'
+pattern: '\*\*Frame check\*\* \[pm-reframe\] — \S'
 arm: with-only
 ---

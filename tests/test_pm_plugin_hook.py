@@ -145,6 +145,9 @@ class VerdictAndPlayParsingTests(unittest.TestCase):
             "```\n[pm-outcome] An example outcome\n```",
             "    [pm-outcome] An indented example",
             "Mid-sentence [pm-outcome] mentions don't count",
+            "`[pm-outcome]` A one-page churn plan",
+            "**Outcome** [pm-outcome] — A one-page churn plan",
+            "**Outcome** `[pm-outcome]` — A one-page churn plan",
             "[pm-outcome]",
         ):
             with self.subTest(reply=reply):
@@ -730,15 +733,22 @@ class HookProcessTests(unittest.TestCase):
     OUTCOME = "A one-page churn plan the board can decide from"
 
     def test_assistant_outcome_is_a_proposal_until_confirmed(self):
-        self.submit("Help develop a churn plan.")
-        self.stop(f"[pm-outcome] {self.OUTCOME}\n\nIs that your goal?")
-        state = self.state()
-        self.assertEqual(state["outcome_proposal"], self.OUTCOME)
-        self.assertNotIn("outcome", state)
-        note = self.context(self.submit("Yes, that’s our goal."))
-        self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", note)
-        self.assertEqual(self.state()["outcome"]["source"], "user")
-        self.assertNotIn("outcome_proposal", self.state())
+        for host in ("claude-code", "codex"):
+            with self.subTest(host=host):
+                self.submit("Help develop a churn plan.", session=host, host=host)
+                self.stop(
+                    "**Frame check** [pm-reframe] — First identify which cancellations you can prevent.\n\n"
+                    f"[pm-outcome] {self.OUTCOME}\n\nIs that your goal?",
+                    session=host,
+                    host=host,
+                )
+                state = self.state(host)
+                self.assertEqual(state["outcome_proposal"], self.OUTCOME)
+                self.assertNotIn("outcome", state)
+                note = self.context(self.submit("Yes, that’s our goal.", session=host, host=host))
+                self.assertIn(f"Stated outcome (v1): {self.OUTCOME}", note)
+                self.assertEqual(self.state(host)["outcome"]["source"], "user")
+                self.assertNotIn("outcome_proposal", self.state(host))
 
     def test_user_goal_survives_conflicting_assistant_marker(self):
         self.submit(f"mog outcome: {self.OUTCOME}")
