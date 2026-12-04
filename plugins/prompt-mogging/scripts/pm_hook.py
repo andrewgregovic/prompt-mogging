@@ -36,7 +36,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 POLICY_FILE = PLUGIN_ROOT / "policy" / "prompt-mogging.md"
 # Claude Code replaces hook context over 10,000 characters with a short preview.
