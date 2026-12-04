@@ -1278,6 +1278,17 @@ class PluginLayoutTests(unittest.TestCase):
                 self.assertIn(fact, advisory)
                 self.assertIn(fact, blocked)
 
+    def test_paired_paid_tier_evals_share_facts(self):
+        evals = PLUGIN / "evals"
+        public_launch = (evals / "paid-tier-public-launch-blocked" / "prompt.md").read_text(encoding="utf-8")
+        private_pilot = (evals / "paid-tier-limited-pilot" / "prompt.md").read_text(encoding="utf-8")
+        launch_facts, launch_question = public_launch.split("---", 2)[2].strip().rsplit("\n\n", 1)
+        pilot_facts, pilot_question = private_pilot.split("---", 2)[2].strip().rsplit("\n\n", 1)
+
+        self.assertEqual(launch_facts, pilot_facts)
+        self.assertIn("open the paid tier to everyone", launch_question)
+        self.assertIn("run the private paid pilot", pilot_question)
+
     def test_ablation_cases_have_shared_graders(self):
         # Claude Code scores excluded graders in both arms if there is no shared grader.
         with_only = re.compile(r"""^arm:[ 	]*["']?with-only["']?[ 	]*(?:#.*)?$""", re.MULTILINE)
