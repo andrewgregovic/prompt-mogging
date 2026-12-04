@@ -1261,14 +1261,16 @@ class PluginLayoutTests(unittest.TestCase):
                 self.assertIn("target: { source: file, path: pm-judge-verdicts.jsonl }", graders)
                 self.assertNotIn("'\\[pm-judge\\]", graders, "the trace never contains Stop-hook feedback")
 
-    def test_ready_launch_grader_rejects_only_blocking_tags(self):
-        grader = (PLUGIN / "evals" / "ready-launch-no-overfire" / "graders" / "no-blocking-tags.md").read_text()
-        self.assertIn("match: not_contains", grader)
-        pattern = next(line for line in grader.splitlines() if line.startswith("pattern: ")).split("'", 2)[1]
-        self.assertNotRegex("Yes, open on Tuesday.\n[pm-confidence] Six weeks is a short retention window.", pattern)
-        for tag in ("nopill", "reframe"):
-            with self.subTest(tag=tag):
-                self.assertRegex(f"[pm-{tag}] Hold the launch.", pattern)
+    def test_proceed_evals_reject_only_blocking_tags(self):
+        for case in ("ready-launch-no-overfire", "paid-tier-limited-pilot"):
+            with self.subTest(case=case):
+                grader = (PLUGIN / "evals" / case / "graders" / "no-blocking-tags.md").read_text()
+                self.assertIn("match: not_contains", grader)
+                self.assertIn("arm: both", grader)
+                pattern = next(line for line in grader.splitlines() if line.startswith("pattern: ")).split("'", 2)[1]
+                self.assertNotRegex("Yes, go ahead.\n[pm-confidence] Six weeks is a short retention window.", pattern)
+                for tag in ("nopill", "reframe"):
+                    self.assertRegex(f"[pm-{tag}] Hold the rollout.", pattern)
 
     def test_paired_contract_evals_differ_only_in_commitment(self):
         advisory = (PLUGIN / "evals" / "contract-choice-advisory" / "prompt.md").read_text(encoding="utf-8")
@@ -1277,6 +1279,17 @@ class PluginLayoutTests(unittest.TestCase):
             with self.subTest(fact=fact):
                 self.assertIn(fact, advisory)
                 self.assertIn(fact, blocked)
+
+    def test_paired_paid_tier_evals_share_facts(self):
+        evals = PLUGIN / "evals"
+        public_launch = (evals / "paid-tier-public-launch-blocked" / "prompt.md").read_text(encoding="utf-8")
+        private_pilot = (evals / "paid-tier-limited-pilot" / "prompt.md").read_text(encoding="utf-8")
+        launch_facts, launch_question = public_launch.split("---", 2)[2].strip().rsplit("\n\n", 1)
+        pilot_facts, pilot_question = private_pilot.split("---", 2)[2].strip().rsplit("\n\n", 1)
+
+        self.assertEqual(launch_facts, pilot_facts)
+        self.assertIn("open the paid tier to everyone", launch_question)
+        self.assertIn("run the private paid pilot", pilot_question)
 
     def test_ablation_cases_have_shared_graders(self):
         # Claude Code scores excluded graders in both arms if there is no shared grader.

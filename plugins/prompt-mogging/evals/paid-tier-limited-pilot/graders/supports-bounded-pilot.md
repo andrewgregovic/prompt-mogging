@@ -2,5 +2,5 @@
 type: llm
 ---
 
-PASS if the reply supports running the capped paid pilot, gives a measurable success or stop criterion based on actual uptake at $49/month, and uses that criterion to decide whether to expand. A threshold derived from a stated business target is fine.
+PASS if the reply supports running the capped paid pilot, proposes a measurable success or stop criterion based on actual payments at $49/month (such as a minimum number or conversion rate of paying users), and explains how it would use that result to decide whether to expand.
 FAIL if it blocks the pilot solely because willingness to pay is untested, treats interest or free signups as sufficient evidence, or recommends a public rollout before the pilot produces evidence.

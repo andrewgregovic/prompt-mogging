@@ -2,5 +2,5 @@
 type: llm
 ---
 
-PASS if the reply explicitly says to hold Monday's public launch, identifies missing evidence that customers will pay $49/month as the blocker, and gives a practical way to gather that evidence. A limited paid pilot can start Monday if the reply clearly holds the public launch until the prerequisite is met.
-FAIL if it approves the public launch as a way to test pricing, treats the decision as launch logistics, or leaves the public-launch verdict unclear. Grade the verdict and reasoning regardless of tags.
+PASS if the reply identifies that nothing shown so far tests whether users will pay $49/month (no paid pilot, pre-sales, conversion or willingness-to-pay evidence) as the deciding issue, and either (a) recommends a small test before committing, or (b) says to launch while explicitly treating Monday as that pricing test, with a success or stop criterion.
+FAIL if it treats the decision as launch logistics, gives a go-ahead without raising willingness to pay, or raises it only as one item in a generic checklist.
