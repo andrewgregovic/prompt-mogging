@@ -18,12 +18,12 @@ Prompt Mogging is a plugin for Claude Code and Codex that turns your assistant i
 
 ## Install and try it
 
-You need Python 3.9 or later on `PATH`. Use a local Claude Code or Codex session. The [v0.4.2 release notes](https://github.com/andrewgregovic/prompt-mogging/releases/tag/v0.4.2) list tested versions, and [GitHub Issues](https://github.com/andrewgregovic/prompt-mogging/issues/new) takes feedback.
+You need Python 3.9 or later on `PATH`. Use a local Claude Code or Codex session. The [v0.4.3 release notes](https://github.com/andrewgregovic/prompt-mogging/releases/tag/v0.4.3) list tested versions, and [GitHub Issues](https://github.com/andrewgregovic/prompt-mogging/issues/new) takes feedback.
 
 ### Claude Code
 
 ```text
-/plugin marketplace add andrewgregovic/prompt-mogging#v0.4.2
+/plugin marketplace add andrewgregovic/prompt-mogging#v0.4.3
 /plugin install prompt-mogging@prompt-mogging
 ```
 
@@ -34,7 +34,7 @@ To remove it, run `/plugin uninstall`, choose Prompt Mogging, and start a fresh 
 ### Codex CLI
 
 ```sh
-codex plugin marketplace add andrewgregovic/prompt-mogging --ref v0.4.2
+codex plugin marketplace add andrewgregovic/prompt-mogging --ref v0.4.3
 codex plugin add prompt-mogging@prompt-mogging
 ```
 
@@ -58,6 +58,8 @@ To remove it, uninstall it from Plugins and start a fresh session. See [Codex pl
 Run `mog status` to check hook activity. It reports whether the startup hook emitted the current shared policy, whether the prompt hook sent the current optional-move catalog in this context, and whether the prompt and end-of-turn hooks ran. Confirming which instructions the model received requires a host trace.
 
 If startup is unconfirmed or the assistant overlooks the plugin despite a clean status, check hook trust through `/hooks` and start a fresh session.
+
+The hooks use `python` if it runs Python 3.9 or later and otherwise try `python3`. If the hook reports a Python version error, check `python --version` and `python3 --version` in the environment from which you launch the host.
 
 ## Review a decision
 
@@ -142,7 +144,7 @@ Offer Prompt Mogging on an opt-in basis and let each person decline, disable or 
 Both hosts use the same policy and Decision review skill. Startup hooks emit the shared policy, including the decision checks. The prompt hook adds current settings and the stated goal. It sends the optional-move catalog on the first regular message with suggestions set to `on` or `chill` in each conversation context, and sends it again after compaction. Setting-specific notes still apply on each regular message. A leading control applies to the rest of that message.
 
 ```sh
-python3 -m unittest discover -s tests
+python -m unittest discover -s tests
 cd plugins/prompt-mogging
 claude plugin eval . --tag smoke --runs 1 --no-publish
 claude plugin eval . --no-publish --max-cost-usd 10

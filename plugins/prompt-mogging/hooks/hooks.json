@@ -6,12 +6,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\" --policy-rest",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\" --policy-rest",
             "timeout": 10
           }
         ]
@@ -22,7 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
           }
         ]
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 120
           }
         ]
@@ -44,7 +44,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 1
           }
         ]
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pm_hook.py\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" --host claude-code --data-dir \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 1
           }
         ]

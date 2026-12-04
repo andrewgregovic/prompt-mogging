@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 """Run matched decision-review conversations in clean CLI sessions."""
 
 import argparse
