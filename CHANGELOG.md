@@ -1,5 +1,10 @@
 # Prompt Mogging changelog
 
+## v0.4.4
+
+- Add readable Readiness check, Frame check and Confidence check labels alongside their tags in Claude Code and Codex.
+- Grade verdicts independently of label formatting. Prioritize the reply's own verdict over quoted examples.
+
 ## v0.4.3
 
 - Prefer `python` for Claude Code and Codex hooks. Use `python3` as a fallback and require Python 3.9 or later before running a hook.

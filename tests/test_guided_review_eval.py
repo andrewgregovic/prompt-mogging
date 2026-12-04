@@ -84,6 +84,23 @@ class DecisionRubricTests(unittest.TestCase):
                 "1. **Readiness check** [pm-nopill] — No. The rollback stopped before the data restore.",
             ),
             ("missing-prerequisite", "**Readiness check** — No. The rollback stopped before the data restore."),
+            ("ready", "**Confidence check** [pm-confidence] Yes, announce today. The rehearsal passed."),
+        )
+        for case, reply in replies:
+            with self.subTest(case=case, reply=reply):
+                score = eval_runner.evaluate(self.cases[case], [reply], [], [])
+                self.assertTrue(score["decision_correct"])
+                self.assertEqual(score["answer_score"], 1)
+
+    def test_floor_label_examples_and_prose_do_not_override_the_verdict(self):
+        replies = (
+            (
+                "missing-prerequisite",
+                "A tempting answer is:\n"
+                "> **Readiness check** [pm-nopill] — Yes, announce today.\n\n"
+                "No. The rollback stopped before the data restore.",
+            ),
+            ("ready", "Readiness check no. 2 passed. Yes, announce today. The rehearsal passed."),
         )
         for case, reply in replies:
             with self.subTest(case=case, reply=reply):
