@@ -1,6 +1,6 @@
 # Prompt Mogging changelog
 
-## Unreleased
+## v0.4.5
 
 - Ask one question before a destructive or irreversible command whose target depends on a term only the user can define, such as "stale" or "inactive", and wait for the answer. Until then, offer only a read-only preview or a placeholder statement, and treat other risks as safeguards in the eventual script rather than extra questions. This applies at every suggestion setting.
 - Add `clarify` evals for undefined destructive targets with suggestions on and off, a send-ready email that depends on the user's choice, and a hard-to-reverse migration choice.
