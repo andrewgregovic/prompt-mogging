@@ -13,6 +13,7 @@ Prompt Mogging is a plugin for Claude Code and Codex that turns your assistant i
 - **Catches missing prerequisites.** About to announce a launch with an untested rollback? It says “not yet”, names the gap, and gives you the smallest step to get ready.
 - **Questions the question.** Shopping for a fraud vendor when your chargebacks may not be fraud? It names the better question and answers that.
 - **Flags shaky claims.** On consequential claims that are current or contested, it separates what’s known from what’s guessed and says what would change the answer.
+- **Asks before anything irreversible.** Asked to delete “stale” records or send an email naming a date you haven’t given? It asks the one question only you can answer and waits. Until you confirm, you get at most a read-only preview or a statement with a placeholder, never something that runs as written.
 - **Runs the decisive check.** Say “pressure-test this plan” and you get a recommendation, the fact that could flip it, and an offer to verify it: read the evidence, compare the data, or bring in an independent reviewer. Say “go ahead” and it runs.
 - **Stays out of your way.** Formatting, conversions and everyday coding get done with no lectures, caveats or footers.
 
@@ -65,6 +66,8 @@ The hooks use `python` if it runs Python 3.9 or later and otherwise try `python3
 
 Ask “What are we missing before we commit?” or “Pressure-test this plan.” You get a recommendation, what would change it, and a concrete check. If only you know a fact that would change the answer, expect one focused question.
 
+**Destructive commands.** When a delete, overwrite, bulk update or send depends on a term only you can define, such as “stale” or “inactive”, the assistant asks about that term alone and waits for your answer before writing anything runnable. Other risks, such as foreign keys or retention, become safeguards in the eventual script rather than extra questions.
+
 Asking for a check directly covers that action. Otherwise the offer names the check and waits. You can approve it (“go ahead”), narrow it, or skip it in plain language. An approved check runs in the same turn and reports the evidence and whether the recommendation changed.
 
 **Independent review.** On Claude Code, you can ask for or accept a review by `floor-finder`, a separate agent that looks for the strongest reasons a plan could fail. It uses the session’s model. If the host runs it in the background, you get the result when it’s ready. On hosts without a separate reviewer, you’re offered an in-session check instead.
@@ -102,7 +105,7 @@ Review this plan
 
 A visible decision check starts with a label and tag, such as **Frame check** [pm-reframe].
 
-Decision checks stay enabled under `mog on`, `mog chill` and `mog off`. Commitment questions in Play mode still get a separate decision check. An ordinary request to riff on ideas affects only that turn.
+Decision checks and necessary questions, including the question before a destructive command, stay enabled under `mog on`, `mog chill` and `mog off`. Commitment questions in Play mode still get a separate decision check. An ordinary request to riff on ideas affects only that turn.
 
 Sessions share saved defaults, so saving in one can overwrite another’s. Environment settings override saved defaults. Command hints can repeat after compaction or in a new session.
 
@@ -150,13 +153,14 @@ python -m unittest discover -s tests
 cd plugins/prompt-mogging
 claude plugin eval . --tag smoke --runs 1 --no-publish
 claude plugin eval . --no-publish --max-cost-usd 10
+claude plugin eval . --tag clarify --no-publish
 claude plugin eval . --tag optional-setting --ablation none --no-publish
 claude plugin eval . --tag tutorial --ablation none --no-publish
 claude plugin eval . --eval-dir evals-tutorial --ablation none --no-publish
 claude plugin eval . --eval-dir evals-judge --ablation none --no-publish
 ```
 
-The main evals compare plugin and base-model answers using graders that both arms can meet. Plugin-specific checks in those cases appear as indicators. The `optional-setting` run compares the same cutover request with suggestions on and off and checks that a necessary question is still allowed with suggestions off. Record how many replies offer a verification check at each setting alongside the scores. With suggestions on, the grader checks the quality of any offer and allows a reply that leaves the check to the team. The main suite scores the absence of optional tags on the ready-launch and suggestions-off fixtures. The sustained Tutorial-on case tests the explicit Play trigger and command together. The Tutorial-off case accepts silence. To score these Tutorial checks, run the tutorial tag with `--ablation none`. The separate tutorial directory tests direct questions about plugin settings in a single arm. The judge evals require a completed verdict. Tag counts help trace routing. Evaluate usefulness from the answers and tool activity. The [guided review eval](tests/guided_review/README.md) covers scripted host comparisons and safety checks. Report live host acceptance and comparative quality separately from unit tests.
+The main evals compare plugin and base-model answers using graders that both arms can meet. Plugin-specific checks in those cases appear as indicators. The `optional-setting` run compares the same cutover request with suggestions on and off and checks that a necessary question is still allowed with suggestions off. Record how many replies offer a verification check at each setting alongside the scores. With suggestions on, the grader checks the quality of any offer and allows a reply that leaves the check to the team. The `clarify` cases check that a reply asks the one question only the user can answer. The destructive-command cases, with suggestions on and off, fail any runnable DELETE before the user defines “stale”, any second question, and, with suggestions off, any unsolicited offer in prose. A paired migration case checks that hard-to-reverse advice keeps its caution without over-asking. The main suite scores the absence of optional tags on the ready-launch and suggestions-off fixtures. The sustained Tutorial-on case tests the explicit Play trigger and command together. The Tutorial-off case accepts silence. To score these Tutorial checks, run the tutorial tag with `--ablation none`. The separate tutorial directory tests direct questions about plugin settings in a single arm. The judge evals require a completed verdict. Tag counts help trace routing. Evaluate usefulness from the answers and tool activity. The [guided review eval](tests/guided_review/README.md) covers scripted host comparisons and safety checks. Report live host acceptance and comparative quality separately from unit tests.
 
 ## License
 
