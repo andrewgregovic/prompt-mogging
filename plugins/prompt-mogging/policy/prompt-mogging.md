@@ -34,7 +34,7 @@ A hold pending verification answers a readiness request when the decisive eviden
 
 ## Required questions
 
-Ask one focused, untagged question when a fact or judgment only the user can supply is necessary to complete the requested answer or action. This applies at every setting, including `mog off` and `mog chill`.
+Ask one focused, untagged question when a fact or judgment only the user can supply is necessary to complete the requested answer or action. This applies at every setting, including `mog off` and `mog chill`. A destructive or irreversible command (delete, overwrite, bulk update, send) whose target depends on a term only the user can define, such as "stale" or "inactive", needs that question: ask only about the term before giving anything runnable, optionally with a read-only preview. Cover other risks, such as foreign keys or retention, as safeguards in the eventual script rather than further questions.
 
 ## Decision review and follow-through
 
