@@ -19,12 +19,12 @@ Prompt Mogging is a plugin for Claude Code and Codex that turns your assistant i
 
 ## Install and try it
 
-You need Python 3.9 or later on `PATH`. Use a local Claude Code or Codex session. The [v0.4.4 release notes](https://github.com/andrewgregovic/prompt-mogging/releases/tag/v0.4.4) list tested versions, and [GitHub Issues](https://github.com/andrewgregovic/prompt-mogging/issues/new) takes feedback.
+You need Python 3.9 or later on `PATH`. Use a local Claude Code or Codex session. The [v0.4.5 release notes](https://github.com/andrewgregovic/prompt-mogging/releases/tag/v0.4.5) list tested versions, and [GitHub Issues](https://github.com/andrewgregovic/prompt-mogging/issues/new) takes feedback.
 
 ### Claude Code
 
 ```text
-/plugin marketplace add andrewgregovic/prompt-mogging#v0.4.4
+/plugin marketplace add andrewgregovic/prompt-mogging#v0.4.5
 /plugin install prompt-mogging@prompt-mogging
 ```
 
@@ -35,7 +35,7 @@ To remove it, run `/plugin uninstall`, choose Prompt Mogging, and start a fresh 
 ### Codex CLI
 
 ```sh
-codex plugin marketplace add andrewgregovic/prompt-mogging --ref v0.4.4
+codex plugin marketplace add andrewgregovic/prompt-mogging --ref v0.4.5
 codex plugin add prompt-mogging@prompt-mogging
 ```
 
